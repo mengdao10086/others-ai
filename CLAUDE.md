@@ -9,6 +9,7 @@
 - **不许**在顶层出现散落的文件、临时件、构建产物、下载样本。
 - 顶层目录之间**不共享**源码或产物；两个主题都需要的东西放各自目录内，或指定一份为主、另一份用相对路径引用。
 - **新建项目文件夹必须同步索引**：在本文〈六、当前目录〉加一行，写清目录名、形态、内容摘要；新建、改名、删除时同步更新。索引缺项按缺陷处理，不当作「临时目录」放过。索引表行数应与实际顶层目录数一致（工具链目录除外），一个不多一个不少。
+- **以后新工作区默认建在 `临时/` 下**；`临时/` 仍入库，内部目录规则与普通项目相同，不再单独忽略。
 
 ### 二、目录内固定形态（五选一，不要混用）
 
@@ -94,15 +95,27 @@
 
 | 目录 | 形态 | 内容 |
 |---|---|---|
-| `AI引擎分析/` | 分析 | 澎湃 AI 引擎 `com.xiaomi.aicr` 3.4.14 反编译：完整 AI Search/相册分析链路、触发源、与相册的数据交换、结果落点、手动触发与 Native 边界；`_分析/` 内有现成 `jadx_out/`、`apktool_out/`、原包 |
 | `LSPosed模块合集/` | 模块 | 单 APK 合并五功能：传送门保存增强、状态栏点击回顶屏蔽、屏蔽蓝牙解锁 Toast、相册内容分析控制、屏蔽最近任务杀后台；`lsp模块/` 源码 + `CHANGELOG.md`，`测试/` 为 aicr 设备诊断脚本 |
-| `相册内容分析控制/` | 归档 | 已并入 `LSPosed模块合集/`（2.1.0 起），保留旧 `lsp模块/` 源码、`设计方案.md`、`_分析/report.md` 技术底稿；独立包 `com.mengdao.galleryanalyze` 不再发布 |
-| `小米传送门增强/` | 模块 | 传送门增强旧独立工程：`lsp模块/` 源码、`分析/` 内运行逻辑与 LSPosed 可行性文档、GitHub Actions 构建、项目级 `CLAUDE.md`/`AGENTS.md` |
-| `状态栏点击回顶屏蔽/` | 模块 | MIUI/HyperOS 状态栏单击/双击自动回顶屏蔽；`lsp模块/` 单入口 hook `StatusBarClickTool.invokeInputManager`，兜底 `MiuiInputManager.scrollToTop()` |
-| `dex2oat-boost/` | 模块 | 纯 root Magisk 模块：7 个 `pm.dexopt.*` 降为 `skip` + 轮询 `/data/app` 装后补编译 `speed`，CPU 负载动态并行；含上机指南、测试脚本与结果 |
 | `MIUI动态温控/` | 模块 | Magisk 模块 `MiuiVariableThermal`（20230324）：利用 MIUI 云温控按充电/游戏/普通场景切档，可配旁路供电、锁刷新率 |
-| `PID充电分析/` | 模块 | Magisk 模块 `PID_CHG_MOD` 4.4：`magisk模块/` 本体 + 根目录字符串笔记、内阻计算脚本、内测热更新脚本与说明图 |
-| `刷新率增强分析/` | 上游存档 | 第三方模块 Refresh Rate Enhancer 2026.08.29.5：`magisk模块/` 原包 zip，`_分析/解压产物/` 为解包脚本、thermal ini、`Global165HzHook.apk`；无自有分析报告 |
 | `LSP日志体积分析/` | 分析 | 1.42 MB LSPosed 日志的体积构成、分段统计与异常堆栈归因；根目录 `分析报告.md` + 统计脚本/JSON，`_分析/` 为样本与反编译 |
-| `传输失败分析/` | 分析 | LocalSend `[500] Could not save file` 归因：接收端未清洗文件名，时间戳冒号导致保存失败；`_分析/` 有官方 1.14.0 包与反编译 |
 | `gpu驱动/` | 纯文档 | Redmi K60 Ultra（SM8475）设备与 GPU 驱动探测结论、`probe_gpu.sh` 使用说明（脚本本体不在仓库） |
+| `临时/` | 临时工作区 | 存放暂不活跃项目的完整目录，仍入库；明细见下 |
+
+#### `临时/` 下的项目
+
+新建的临时/非活跃工作区默认放这里。
+
+| 目录 | 形态 | 内容 |
+|---|---|---|
+| `临时/dex2oat-boost/` | 模块 | 纯 root Magisk 模块：7 个 `pm.dexopt.*` 降为 `skip` + 轮询 `/data/app` 装后补编译 `speed`，CPU 负载动态并行；含上机指南、测试脚本与结果 |
+| `临时/PID充电分析/` | 模块 | Magisk 模块 `PID_CHG_MOD` 4.4：`magisk模块/` 本体 + 根目录字符串笔记、内阻计算脚本、内测热更新脚本与说明图 |
+| `临时/QQ拍摄白屏分析/` | 分析 | QQ 拍摄白屏问题：`分析报告.md` + `证据/` + `脚本/` |
+| `临时/Scene迷你监视器控制/` | 模块 | Scene 迷你监视器控制的 LSPosed 工程与验证；`lsp模块/` |
+| `临时/tempctrl模块化实验/` | 实验 | tempctrl 参数模块化拆分实验：baseline / variant-b / b2 / c 与测量记录 |
+| `临时/zTasker卡顿分析/` | 分析 | zTasker 卡顿归因：2.3.0 与 2.3.14 对比、机制验证探针与报告 |
+| `临时/传输失败分析/` | 分析 | LocalSend `[500] Could not save file` 归因：接收端未清洗文件名，时间戳冒号导致保存失败；`_分析/` 有官方 1.14.0 包与反编译 |
+| `临时/刷新率增强分析/` | 上游存档 | 第三方模块 Refresh Rate Enhancer 2026.08.29.5：`magisk模块/` 原包 zip，`_分析/解压产物/` 为解包脚本、thermal ini、`Global165HzHook.apk`；无自有分析报告 |
+| `临时/相册内容分析控制/` | 归档 | 已并入 `LSPosed模块合集/`（2.1.0 起），保留旧 `lsp模块/` 源码、`设计方案.md`、`_分析/report.md` 技术底稿；独立包 `com.mengdao.galleryanalyze` 不再发布 |
+| `临时/小米传送门增强/` | 模块 | 传送门增强旧独立工程：`lsp模块/` 源码、`分析/` 内运行逻辑与 LSPosed 可行性文档、GitHub Actions 构建、项目级 `CLAUDE.md`/`AGENTS.md` |
+| `临时/状态栏点击回顶屏蔽/` | 模块 | MIUI/HyperOS 状态栏单击/双击自动回顶屏蔽；`lsp模块/` 单入口 hook `StatusBarClickTool.invokeInputManager`，兜底 `MiuiInputManager.scrollToTop()` |
+| `临时/AI引擎分析/` | 分析 | 澎湃 AI 引擎 `com.xiaomi.aicr` 3.4.14 反编译：完整 AI Search/相册分析链路、触发源、与相册的数据交换、结果落点、手动触发与 Native 边界；`_分析/` 内有现成 `jadx_out/`、`apktool_out/`、原包 |
