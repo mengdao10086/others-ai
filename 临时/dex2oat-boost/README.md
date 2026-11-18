@@ -31,9 +31,9 @@
 
 Magisk 方案：
 
-- 方案：[`dex2oat-boost-root需求压缩与纯root复评-方案.md`](../../.claude/subagent方案存放区/dex2oat-boost-root需求压缩与纯root复评-方案.md)
-- 实施报告：[`dex2oat-boost-magisk版-实施报告.md`](../../.claude/subagent方案存放区/dex2oat-boost-magisk版-实施报告.md)
-- 独立验证报告：[`dex2oat-boost-两版-验证报告.md`](../../.claude/subagent方案存放区/dex2oat-boost-两版-验证报告.md)（含已移除的原方案 A 对照）
+- 方案：[`dex2oat-boost-root需求压缩与纯root复评-方案.md`](../../../.claude/subagent方案存放区/dex2oat-boost-root需求压缩与纯root复评-方案.md)
+- 实施报告：[`dex2oat-boost-magisk版-实施报告.md`](../../../.claude/subagent方案存放区/dex2oat-boost-magisk版-实施报告.md)
+- 独立验证报告：[`dex2oat-boost-两版-验证报告.md`](../../../.claude/subagent方案存放区/dex2oat-boost-两版-验证报告.md)（含已移除的原方案 A 对照）
 
 ## 一句话状态
 

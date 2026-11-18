@@ -213,7 +213,7 @@ if (getScope() != 1 && !GalleryMigrate.isSupport()) {
    - `10` = 跳过/不适用（非法图、截图、尺寸异常等）；
    - **设备分支**：`deviceType != 1` 时 `GalleryOperation.batchPic` 直接写 `petState = iaaState = cropState = -1`，不调用对应算法（`GalleryOperation.java` 的 `deviceType == 1` 分支）；
    - **`face_state = 1` 的两条来源**：`GalleryMigrate.getFace()` 迁移写入（`GalleryMigrate.java:387`）、聚类写回成功（`FaceManager.java:110`）。
-   - 写回卡点的完整证据见 [相册分析进度停滞-分析.md](../LSPosed模块合集/_分析/相册分析进度停滞-分析.md)。
+   - 写回卡点的完整证据见 [相册分析进度停滞-分析.md](../../LSPosed模块合集/_分析/相册分析进度停滞-分析.md)。
 4. **跳过规则**（`GalleryUtils.isValidImage`、`GalleryOperation.batchPic`）：
    - MIME 不在 `image/jpeg,png,x-ms-bmp,webp,vnd.wap.wbmp,heif,heic` → 全部 state=10；非可裁剪类型 → `cropState=10`（`GalleryUtils.java:119-150`）。
    - 宽或高 ≤5、或 >10000 → 全部 state=10（`GalleryOperation.java:208-233`）。
@@ -405,7 +405,7 @@ if (getScope() != 1 && !GalleryMigrate.isSupport()) {
 
 ### 5.2 回写相册
 
-- **人脸聚类**：`FaceManager.analyticCluster` 把人脸聚类二进制写 PFD，调 `SUB_DATA method_face_write_back`，按返回的 `write_success_path_list` 更新 aicr 的 `faceState`；失败/非法路径更新为 -1（`FaceManager.java:75-160`）。本机写回卡在路径大小写不匹配，详见 [相册分析进度停滞-分析.md](../LSPosed模块合集/_分析/相册分析进度停滞-分析.md)。
+- **人脸聚类**：`FaceManager.analyticCluster` 把人脸聚类二进制写 PFD，调 `SUB_DATA method_face_write_back`，按返回的 `write_success_path_list` 更新 aicr 的 `faceState`；失败/非法路径更新为 -1（`FaceManager.java:75-160`）。本机写回卡在路径大小写不匹配，详见 [相册分析进度停滞-分析.md](../../LSPosed模块合集/_分析/相册分析进度停滞-分析.md)。
 - **宠物聚类**：`PetManager` 把 `featurePfd`/`stockInfoPfd` 传给 `SUB_DATA method_pet_write_back`，再按 `write_success_path_list` 更新 `petState`（`PetManager.java:413-490`）。
 - **进度完成/数据更新通知**：`method_notify_progress_complete` 与 `method_notifyForAlgorithmData`（见 4.1.B）。
 - **OCR/TAG/QUALITY**：未发现 aicr 主动回写相册的 provider 调用；它们保存在 aicr 库，并通过 aicr 的搜索/语义接口对外。相册如何读取这些结果**无法从本 APK 验证**（见 8.8）。
@@ -521,8 +521,8 @@ if (getScope() != 1 && !GalleryMigrate.isSupport()) {
 
 ```bash
 # 1) 解压样本（在自建工作区，不在 zip 所在目录）
-mkdir -p "D:/下载/Claude Code/杂项/AI引擎分析/_分析/apk"
-cd "D:/下载/Claude Code/杂项/AI引擎分析/_分析/apk"
+mkdir -p "D:/下载/Claude Code/杂项/临时/AI引擎分析/_分析/apk"
+cd "D:/下载/Claude Code/杂项/临时/AI引擎分析/_分析/apk"
 unzip -o "D:/下载/LocalSend/小米澎湃AI引擎-com.xiaomi.aicr-3.4.14.zip"
 
 # 2) 资源/Manifest（apktool，-s 跳过 smali）
