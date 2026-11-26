@@ -113,16 +113,17 @@ run_sh() {
     fi
 }
 
-# root 命令；PC 模式经 adb shell，手机模式直接 su -c
+# root 命令；命令体经 stdin 交给 root sh，绕开 su -c 对整串的引号处理。
+# 若设备 su 不转发 stdin，可改用：su 0 sh -c "$1"
 run_su() {
     if [ "$MODE" = pc ]; then
-        line "\$ $ADB shell su -c '$1'"
-        MSYS_NO_PATHCONV=1 $ADB shell "su -c '$1'" 2>&1 | while IFS= read -r l; do
+        line "\$ $ADB shell su -c sh <<< $1"
+        printf '%s\n' "$1" | MSYS_NO_PATHCONV=1 $ADB shell su -c sh 2>&1 | while IFS= read -r l; do
             printf '[%s] %s\n' "$(stamp)" "$l"
         done | emit
     else
-        line "\$ su -c $1"
-        su -c "$1" 2>&1 | while IFS= read -r l; do
+        line "\$ su -c sh <<< $1"
+        printf '%s\n' "$1" | su -c sh 2>&1 | while IFS= read -r l; do
             printf '[%s] %s\n' "$(stamp)" "$l"
         done | emit
     fi
