@@ -4,6 +4,9 @@ import com.mengdao.lsposedtoolkit.Logs;
 import android.content.Context;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.HandlerThread;
+import android.os.SystemClock;
 
 import com.mengdao.lsposedtoolkit.gallery.AicrProtocol;
 
@@ -21,9 +24,23 @@ final class AicrTriggerDispatcher {
     private static final String CONTEXT_UTIL_CLASS = "com.xiaomi.aicr.common.ContextUtil";
     private static final String PERMISSION_UTILS_CLASS =
             "com.xiaomi.aicr.common.permission.CommonPermissionUtils";
+    private static final String OPERATION_CLASS =
+            "com.xiaomi.aicr.searchpro.operation.AISearchOperation";
     private static final String CTA_METHOD = "checkCTASwitch";
+    private static final String RESTART_THREAD_NAME = "mengdao-aicr-restart";
+    /** 停止后轮询空闲与旧协程退出的间隔。 */
+    private static final long RESTART_POLL_MS = 100L;
+    /** 发出停止后等待分析退出的上限。 */
+    private static final long RESTART_STOP_TIMEOUT_MS = 5000L;
+    /** 旧分析退出后再等一会儿重新开始，避免与 aicr 自己的收尾交叉。 */
+    private static final long RESTART_SETTLE_MS = 500L;
+    /** 重新开始后确认运行态稳定的时间；被旧任务改回空闲则再启一次。 */
+    private static final long RESTART_CONFIRM_MS = 1000L;
+    private static final int RESTART_START_ATTEMPTS = 2;
 
     private static ClassLoader sClassLoader;
+    private static HandlerThread sRestartThread;
+    private static Handler sRestartHandler;
 
     private AicrTriggerDispatcher() {
     }
@@ -42,7 +59,7 @@ final class AicrTriggerDispatcher {
 
     static void dispatch(Context fallback, String action, String source) {
         if (AicrProtocol.ACTION_BIND_BIG.equals(action)) {
-            toggleBoost(source);
+            toggleBoost(fallback, source);
             return;
         }
         if (AicrProtocol.ACTION_BIND_MAX.equals(action)) {
@@ -70,17 +87,13 @@ final class AicrTriggerDispatcher {
                 return;
             }
             if (start) {
-                // 手动启动与自动分析一致，默认 0-3；加速由 AICR_BIND_BIG 在 0-3/4-6 之间切换。
+                // 手动启动与自动分析一致，默认 0-3；加速由 AICR_BIND_BIG 停止→重起后再绑 4-6。
                 RecentsLock.markManualRequested();
             }
             String method = start
                     ? AicrProtocol.METHOD_START_UNLIMITED
                     : AicrProtocol.METHOD_STOP;
-            Bundle extras = new Bundle();
-            extras.putInt(AicrProtocol.EXTRA_SCOPE, AicrProtocol.SCOPE_GALLERY);
-            context.getContentResolver().call(
-                    Uri.parse("content://" + AicrProtocol.PROVIDER_AUTHORITY),
-                    method, "", extras);
+            callProvider(context, method);
             if (start && AicrStateReporter.isRunningNow()) {
                 // 用户点启动时分析本来就在跑，不会再走 IDLE→运行，直接补一次锁。
                 RecentsLock.onManualRunStarted(context);
@@ -93,14 +106,20 @@ final class AicrTriggerDispatcher {
                     + " from " + source + "): " + t);
         } finally {
             if (!start) {
-                // 分析停止：退出加速并绑回小核 0-3。
+                // 分析停止：退出加速并绑回小核 0-3；重启期间的停止也在这里收尾。
                 AicrCpuAffinity.stopBoost();
+                if (!AicrStateReporter.isRunningNow()) {
+                    Context context = appContext(fallback);
+                    if (context != null) {
+                        RecentsLock.onRunStopped(context);
+                    }
+                }
             }
         }
     }
 
-    /** 运行中切换加速：只调亲和性，不重启分析、不改 RunningStatus。 */
-    private static void toggleBoost(String source) {
+    /** 运行中切换加速：未加速时先停止再重新开始分析，再把新线程绑到 4-6。 */
+    private static void toggleBoost(Context fallback, String source) {
         try {
             if (!AicrStateReporter.isRunningNow()) {
                                 Logs.status("aicr.dispatch:降级", "" + "boost toggle ignored, analysis not running ("
@@ -108,7 +127,13 @@ final class AicrTriggerDispatcher {
                 return;
             }
             boolean wasBoosted = AicrCpuAffinity.isBoosted();
-            AicrCpuAffinity.toggleBoost();
+            if (wasBoosted) {
+                AicrCpuAffinity.toggleBoost();
+            } else if (AicrCpuAffinity.boostState() != AicrProtocol.BOOST_STATE_NONE) {
+                return;
+            } else {
+                restartAndBoost(fallback);
+            }
                         Logs.status("aicr.dispatch:生效", "" + "aicr "
                     + (wasBoosted ? "degrade requested" : "boost requested")
                     + " (" + source + ")");
@@ -116,6 +141,176 @@ final class AicrTriggerDispatcher {
         } catch (Throwable t) {
                         Logs.status("AicrTriggerDispatcher:113", "" + "boost toggle failed (" + source + "): " + t);
         }
+    }
+
+    /** 加速前的原地重启：停止 → 确认分析退出 → 重新开始；期间保持 PENDING。 */
+    private static void restartAndBoost(Context fallback) {
+        if (!AicrCpuAffinity.beginRestartBoost()) {
+            return;
+        }
+        Context context = appContext(fallback);
+        Handler handler = restartHandler();
+        if (context == null || handler == null) {
+            abortRestart(context);
+            return;
+        }
+        final Context restartContext = context;
+        final Handler restartHandler = handler;
+        handler.post(new Runnable() {
+            @Override
+            public void run() {
+                stopForRestart(restartContext, restartHandler);
+            }
+        });
+    }
+
+    private static void stopForRestart(final Context context, final Handler handler) {
+        if (!AicrCpuAffinity.isRestartingBoost()) {
+            return;
+        }
+        try {
+            callProvider(context, AicrProtocol.METHOD_STOP);
+        } catch (Throwable t) {
+            abortRestart(context);
+            return;
+        }
+        pollIdle(context, handler, SystemClock.elapsedRealtime() + RESTART_STOP_TIMEOUT_MS);
+    }
+
+    /** 等运行态与旧分析协程都退出，再重新开始；否则新任务可能被旧协程挡住。 */
+    private static void pollIdle(final Context context, final Handler handler,
+                                 final long deadline) {
+        if (!AicrCpuAffinity.isRestartingBoost()) {
+            return;
+        }
+        if (!AicrStateReporter.isRunningNow() && !algoRunning()) {
+            handler.postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    startForRestart(context, handler, RESTART_START_ATTEMPTS);
+                }
+            }, RESTART_SETTLE_MS);
+            return;
+        }
+        if (SystemClock.elapsedRealtime() >= deadline) {
+            abortRestart(context);
+            return;
+        }
+        handler.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                pollIdle(context, handler, deadline);
+            }
+        }, RESTART_POLL_MS);
+    }
+
+    private static void startForRestart(final Context context, final Handler handler,
+                                        final int attempts) {
+        if (!AicrCpuAffinity.isRestartingBoost()) {
+            return;
+        }
+        if (AicrStateReporter.isRunningNow()) {
+            // 等待期间又进入运行态：不再重复启动，只确认稳定
+            handler.postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    confirmRunning(context, handler, attempts);
+                }
+            }, RESTART_CONFIRM_MS);
+            return;
+        }
+        if (!checkCta()) {
+            // 用户已关闭 AI 搜索开关：不再重新开始，保持停止
+            abortRestart(context);
+            return;
+        }
+        try {
+            callProvider(context, AicrProtocol.METHOD_START_UNLIMITED);
+        } catch (Throwable t) {
+            retryOrAbort(context, handler, attempts);
+            return;
+        }
+        handler.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                confirmRunning(context, handler, attempts);
+            }
+        }, RESTART_CONFIRM_MS);
+    }
+
+    private static void confirmRunning(final Context context, final Handler handler,
+                                       final int attempts) {
+        if (!AicrCpuAffinity.isRestartingBoost()) {
+            return;
+        }
+        if (AicrStateReporter.isRunningNow()) {
+            AicrCpuAffinity.finishRestart();
+            return;
+        }
+        // 旧任务收尾可能晚一步把状态改回空闲：再启动一次，仍不成立才上报失败
+        retryOrAbort(context, handler, attempts);
+    }
+
+    private static void retryOrAbort(final Context context, final Handler handler,
+                                     final int attempts) {
+        if (attempts > 1) {
+            handler.postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    startForRestart(context, handler, attempts - 1);
+                }
+            }, RESTART_SETTLE_MS);
+            return;
+        }
+        abortRestart(context);
+    }
+
+    /** 重启中断或失败：退出 PENDING；分析已停时顺带释放本轮的最近任务锁。 */
+    private static void abortRestart(Context context) {
+        boolean idle = !AicrStateReporter.isRunningNow();
+        AicrCpuAffinity.failRestart();
+        if (idle && context != null) {
+            RecentsLock.onRunStopped(context);
+        }
+    }
+
+    /** 旧分析协程是否还在跑；读不到按已退出处理，避免阻塞重启。 */
+    private static boolean algoRunning() {
+        try {
+            Class<?> operation = XposedHelpers.findClassIfExists(OPERATION_CLASS, sClassLoader);
+            if (operation == null) {
+                return false;
+            }
+            Object instance = XposedHelpers.getStaticObjectField(operation, "INSTANCE");
+            return Boolean.TRUE.equals(XposedHelpers.callMethod(instance, "isAlgoRunning"));
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private static void callProvider(Context context, String method) {
+        Bundle extras = new Bundle();
+        extras.putInt(AicrProtocol.EXTRA_SCOPE, AicrProtocol.SCOPE_GALLERY);
+        context.getContentResolver().call(
+                Uri.parse("content://" + AicrProtocol.PROVIDER_AUTHORITY),
+                method, "", extras);
+    }
+
+    private static synchronized Handler restartHandler() {
+        if (sRestartThread != null) {
+            return sRestartHandler;
+        }
+        try {
+            HandlerThread thread = new HandlerThread(RESTART_THREAD_NAME);
+            thread.setDaemon(true);
+            thread.start();
+            sRestartThread = thread;
+            sRestartHandler = new Handler(thread.getLooper());
+        } catch (Throwable t) {
+            sRestartThread = null;
+            sRestartHandler = null;
+        }
+        return sRestartHandler;
     }
 
     /** 隐藏手势：从 4-6 激活 4-7；失败由 AicrCpuAffinity 静默回 4-6。 */

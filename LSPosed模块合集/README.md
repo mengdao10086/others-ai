@@ -7,7 +7,7 @@
 | 传送门保存增强 | `com.miui.contentextension` | PNG→JPEG、MIME 修正、阻止 `setBitmap(null)` 清空新 bitmap |
 | 状态栏点击回顶屏蔽 | `com.android.systemui` | 屏蔽单击/双击状态栏触发的自动回顶，不影响双击锁屏等手势 |
 | 屏蔽蓝牙解锁 Toast | `com.android.systemui` | 吞掉「已通过蓝牙设备解锁」提示；不改 HyperCeiler 的注册链路 |
-| 相册内容分析控制 | `com.miui.gallery` + `com.xiaomi.aicr` | 相册设置页「其他设置」里加一行，可手动启停内容分析；包含分析进度展示与写回路径兼容修复；触发转交 aicr，回传真实状态；手动启动与自动分析默认都绑 0-3；运行中蓝字「加速」升 4-6，变默认色「降级」可点回 0-3；绑核失败红字「加速」可重试，点击后压暗等待结果（3 秒超时按失败）；停止后恢复 0-3，加速期间每 3 秒重绑 |
+| 相册内容分析控制 | `com.miui.gallery` + `com.xiaomi.aicr` | 相册设置页「其他设置」里加一行，可手动启停内容分析；包含分析进度展示与写回路径兼容修复；触发转交 aicr，回传真实状态；手动启动与自动分析默认都绑 0-3；运行中蓝字「加速」先停止再重新开始分析，把新线程绑到 4-6，变默认色「降级」可点回 0-3；绑核失败红字「加速」可重试，点击后压暗等待结果；停止后恢复 0-3，加速期间每 3 秒重绑 |
 | 最近任务上滑杀后台 | `android`（system_server） | 省电策略为无限制的应用在 `killOnce` 处跳过；默认启用，无模块级开关 |
 | 超级岛临时保护 | `android`（system_server） | 超级岛内应用在 `killOnce` 处跳过；事件驱动维护岛内 `pkg@userId`，不进入省电策略 30 秒缓存，读不到 fail-open |
 | Scene 迷你监视器增强 | `com.omarea.vtools` | 截屏时通过 `SurfaceControl` 的 `SKIP_SCREENSHOT` 标志把迷你监视器排除出系统截屏；重开时跳过 2 秒占位，立即刷新；默认启用，无模块级开关 |

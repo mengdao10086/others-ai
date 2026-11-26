@@ -34,7 +34,7 @@ final class AicrTrigger {
         send(context, AicrProtocol.ACTION_STOP);
     }
 
-    /** 分析已在运行时只追加绑大核，不重启分析。 */
+    /** 分析已在运行时切换加速：未加速先停后起再绑 4-6，已加速回 0-3。 */
     static void sendBindBig(Context context) {
         send(context, AicrProtocol.ACTION_BIND_BIG);
     }

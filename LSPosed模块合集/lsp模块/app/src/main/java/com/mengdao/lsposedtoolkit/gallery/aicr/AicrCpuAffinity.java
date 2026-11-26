@@ -16,8 +16,8 @@ import de.robv.android.xposed.XposedHelpers;
  * aicr 分析线程的 CPU 亲和性控制。
  *
  * 只作用于 aicr 自己命名的 AISearchWork* 线程（comm 截断到 15 字符，按前缀匹配）。
- * 手动启动与自动分析默认都绑小核 0-3；设置页「加速」升到 4-6，
- * 再点「降级」回到 0-3。4-6 的「降级」上另有隐藏三连点，可升到 4-7；
+ * 手动启动与自动分析默认都绑小核 0-3；设置页「加速」会先停止当前分析、
+ * 重新开始，再把新线程升到 4-6；再点「降级」回到 0-3。4-6 的「降级」上另有隐藏三连点，可升到 4-7；
  * 4-7 失败静默回 4-6，不退出加速。
  * 绑核结果以读回的真实亲和性为准，失败或超时上报失败。
  * 确认成功后每 3 秒重绑一次：aicr 自己会调 shieldCPU(tid, 4) 把该线程绑回低核。
@@ -33,8 +33,10 @@ final class AicrCpuAffinity {
     private static final long REBIND_INTERVAL_MS = 3000L;
     /** 等待绑核结果期间的重试间隔：比维护期短，尽快拿到成功/失败。 */
     private static final long PENDING_RETRY_MS = 500L;
-    /** 压暗等待上限；超时未见结果按失败处理。 */
-    private static final long BOOST_PENDING_TIMEOUT_MS = 3000L;
+    /** 重启后等待新线程出生的上限；WorkManager 拉起比原先的 3 秒慢。 */
+    private static final long BOOST_PENDING_TIMEOUT_MS = 8000L;
+    /** 停止→重新开始的整段兜底上限。 */
+    private static final long RESTART_TIMEOUT_MS = 12000L;
     private static final int ENOENT = 2;
     private static final int EINVAL = 22;
 
@@ -51,6 +53,8 @@ final class AicrCpuAffinity {
     private static HandlerThread sThread;
     private static Handler sHandler;
     private static boolean sThreadInitialized;
+    /** 加速的原地重启（停止→重新开始）进行中：保留 PENDING，不检测旧线程。 */
+    private static volatile boolean sRestarting;
     private static int sLastResult = Integer.MIN_VALUE;
     /** -2 = 还没见过目标线程，-1 = 已消失，>=0 = 当前 tid。 */
     private static int sLastTid = -2;
@@ -78,7 +82,7 @@ final class AicrCpuAffinity {
         return sBoostFailed;
     }
 
-    /** 在 0-3 与 4-6 之间切换；进入 4-6 前先置 pending，读到真实亲和性后才算成功。 */
+    /** 已加速时回到 0-3；进入加速要先停后起，由 beginRestartBoost 驱动。 */
     static synchronized void toggleBoost() {
         if (sBoostState == AicrProtocol.BOOST_STATE_PENDING
                 || sBoostState == AicrProtocol.BOOST_STATE_MAX_PENDING) {
@@ -87,16 +91,56 @@ final class AicrCpuAffinity {
         if (sBoostState == AicrProtocol.BOOST_STATE_BOOSTED
                 || sBoostState == AicrProtocol.BOOST_STATE_MAX) {
             unboost();
-            return;
+        }
+    }
+
+    /**
+     * 加速前的原地重启：先置 PENDING，等调用方把当前分析停掉再重新开始。
+     * 重启完成前不检测线程，避免旧线程消失被当成绑核失败。
+     */
+    static synchronized boolean beginRestartBoost() {
+        if (sBoostState != AicrProtocol.BOOST_STATE_NONE) {
+            return false;
         }
         sBoosted = true;
         sBoostState = AicrProtocol.BOOST_STATE_PENDING;
         sBoostFailed = false;
+        sRestarting = true;
         sLastTid = -2;
         // 先发 pending，让按钮立即压暗；绑核结果由后续回报覆盖
         notifyReporter();
         startRebind();
-        schedulePendingTimeout();
+        schedulePendingTimeout(RESTART_TIMEOUT_MS);
+        return true;
+    }
+
+    /** 分析已重新进入运行态：从这里开始计时，等待新线程出生。 */
+    static synchronized void finishRestart() {
+        if (!sRestarting) {
+            return;
+        }
+        sRestarting = false;
+        if (sBoostState != AicrProtocol.BOOST_STATE_PENDING) {
+            return;
+        }
+        sLastTid = -2;
+        startRebind();
+        schedulePendingTimeout(BOOST_PENDING_TIMEOUT_MS);
+    }
+
+    /** 重启失败：按现有规则回 0-3 并置失败，等用户重试。 */
+    static synchronized void failRestart() {
+        if (!sRestarting) {
+            return;
+        }
+        sRestarting = false;
+        if (sBoostState == AicrProtocol.BOOST_STATE_PENDING) {
+            failBoost();
+        }
+    }
+
+    static boolean isRestartingBoost() {
+        return sRestarting;
     }
 
     /** 隐藏手势：仅从 4-6 升到 4-7；失败静默回 4-6，不置失败标记。 */
@@ -122,10 +166,14 @@ final class AicrCpuAffinity {
     }
 
     private static void schedulePendingTimeout() {
+        schedulePendingTimeout(BOOST_PENDING_TIMEOUT_MS);
+    }
+
+    private static void schedulePendingTimeout(long delayMs) {
         Handler handler = handler();
         if (handler != null) {
             handler.removeCallbacks(PENDING_TIMEOUT);
-            handler.postDelayed(PENDING_TIMEOUT, BOOST_PENDING_TIMEOUT_MS);
+            handler.postDelayed(PENDING_TIMEOUT, delayMs);
         }
     }
 
@@ -142,6 +190,7 @@ final class AicrCpuAffinity {
     /** 必须在持有类锁时调用。 */
     private static void unboost() {
         sBoosted = false;
+        sRestarting = false;
         sBoostState = AicrProtocol.BOOST_STATE_NONE;
         sBoostFailed = false;
         sLastTid = -2;
@@ -207,6 +256,7 @@ final class AicrCpuAffinity {
     private static final Runnable PENDING_TIMEOUT = new Runnable() {
         @Override
         public void run() {
+            sRestarting = false;
             if (sBoostState == AicrProtocol.BOOST_STATE_PENDING) {
                 if (Logs.ENABLED) {
                     logOnce("boost pending timeout");
@@ -268,7 +318,10 @@ final class AicrCpuAffinity {
      * 每次成功重绑都记会让日志被同一事实刷满。
      */
     private static void monitorAndRebind() {
-        if (!load() || !sBoosted) {
+        if (!sBoosted || sRestarting) {
+            return;
+        }
+        if (!load()) {
             return;
         }
         int target = targetMask();
