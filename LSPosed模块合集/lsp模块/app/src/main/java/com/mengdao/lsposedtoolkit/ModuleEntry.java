@@ -4,6 +4,7 @@ import com.mengdao.lsposedtoolkit.gallery.GalleryHooks;
 import com.mengdao.lsposedtoolkit.gallery.aicr.AicrHooks;
 import com.mengdao.lsposedtoolkit.hook.ContentExtensionHooks;
 import com.mengdao.lsposedtoolkit.hook.SystemUiHooks;
+import com.mengdao.lsposedtoolkit.hook.bili.BiliFollowSheetHook;
 import com.mengdao.lsposedtoolkit.hook.scene.SceneHooks;
 import com.mengdao.lsposedtoolkit.hook.systemserver.NoSwipeToKillHook;
 
@@ -35,6 +36,7 @@ public final class ModuleEntry implements IXposedHookLoadPackage, IXposedHookZyg
     static final String PKG_AICR = "com.xiaomi.aicr";
     static final String PKG_SCENE = "com.omarea.vtools";
     static final String PKG_ANDROID = "android";
+    static final String PKG_BILI = "tv.danmaku.bili";
 
     @Override
     public void handleLoadPackage(LoadPackageParam lpparam) {
@@ -81,6 +83,15 @@ public final class ModuleEntry implements IXposedHookLoadPackage, IXposedHookZyg
                 NoSwipeToKillHook.install(lpparam.classLoader);
             } catch (Throwable t) {
                                 Logs.status("ModuleEntry:85", "" + "noswipetokill group failed: " + t);
+            }
+        } else if (PKG_BILI.equals(pkg)) {
+            // 弹层只在 B 站主进程展示；子进程不安装，避免重复 hook。
+            if (lpparam.processName == null || PKG_BILI.equals(lpparam.processName)) {
+                try {
+                    BiliFollowSheetHook.install(lpparam.classLoader);
+                } catch (Throwable t) {
+                                        Logs.status("ModuleEntry:92", "" + "bili group failed: " + t);
+                }
             }
         }
     }

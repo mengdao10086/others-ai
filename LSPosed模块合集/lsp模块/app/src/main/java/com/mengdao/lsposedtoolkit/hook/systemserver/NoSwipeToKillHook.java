@@ -11,9 +11,10 @@ import de.robv.android.xposed.XposedBridge;
 import de.robv.android.xposed.XposedHelpers;
 
 /**
- * 屏蔽「最近任务上滑杀后台」：省电策略为无限制的应用在 killOnce 前跳过。
+ * 屏蔽「最近任务上滑杀后台」：省电策略为无限制、或正在超级岛展示的应用在 killOnce 前跳过。
  *
- * system_server 重启后 SmartPowerPolicyManager 的内存集合为空，由 PowerPolicyReader 回退查 provider。
+ * system_server 重启后 SmartPowerPolicyManager 的内存集合为空，由 PowerPolicyReader 回退查 provider；
+ * 超级岛状态由 IslandProtection 事件驱动维护，不进入 30 秒缓存。
  */
 public final class NoSwipeToKillHook {
 
@@ -42,6 +43,12 @@ public final class NoSwipeToKillHook {
         } catch (Throwable t) {
             logOnce("install failed", t);
         }
+
+        try {
+            IslandProtection.install(classLoader);
+        } catch (Throwable t) {
+            logOnce("island protection install failed", t);
+        }
     }
 
     private static final class KillOnceHook extends XC_MethodHook {
@@ -62,7 +69,8 @@ public final class NoSwipeToKillHook {
                     return;
                 }
                 int userId = XposedHelpers.getIntField(record, "userId");
-                if (PowerPolicyReader.isNoRestrictApp(packageName, userId)) {
+                if (IslandProtection.isProtected(packageName, userId)
+                        || PowerPolicyReader.isNoRestrictApp(packageName, userId)) {
                     param.setResult(null);
                 }
             } catch (Throwable t) {

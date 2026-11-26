@@ -1,5 +1,11 @@
 # 变更记录
 
+## 未发布 — 2026-11-26
+
+- 新增超级岛临时保护（作用域 `android`/system_server）：hook `DynamicIslandService` 的 add/del 事件，维护超级岛内 `pkg@userId`；`killOnce` 前命中即跳过。不进入省电策略 30 秒缓存，读不到时 fail-open；焦点通知若以岛展示也经同一服务覆盖
+- 新增 B站「已关注」底部选项弹层只显示一行的修复（作用域 `tv.danmaku.bili`）：`onStart` 后把列表高度改为 `wrap_content`（长列表上限 80% 屏高）并重设窗口高度
+- 推荐作用域列表新增 `tv.danmaku.bili`
+
 ## 2.3.3 — 2026-11-16
 
 - 日志分级：debug 类（循环中间态、计数/参数快照、诊断明细）收口到 `Logs.d`，`ENABLED=false` 编译期剔除；状态/触发提示经 `Logs.status` 直出，同一 key 5 分钟限频（生效/降级/不可用分类独立计时）；`ExecDirectlyLogHook`、`SaveEventLog` 属功能实现保持不变
