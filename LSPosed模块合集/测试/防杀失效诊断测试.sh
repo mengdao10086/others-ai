@@ -2,8 +2,8 @@
 # 防杀失效诊断测试.sh（PC 侧 adb 脚本，Git Bash）
 #
 # 用法:
-#   sh 防杀失效诊断测试.sh <包名> [--watch N]
-#     <包名>       必填，例如 com.example.app
+#   sh 防杀失效诊断测试.sh [包名] [--watch N]
+#     包名         可选，默认 com.flydigi.waspwing.experimental
 #     --watch N    可选，抓 N 秒实时 logcat 让用户复现（默认 8 秒；0 表示不抓）
 #
 # 环境变量:
@@ -22,13 +22,14 @@ set -u
 DIR=$(cd "$(dirname "$0")" && pwd)
 OUT="$DIR/防杀失效诊断结果.log"
 
-PKG=""
+PKG="com.flydigi.waspwing.experimental"
+PKG_EXPLICIT=0
 WATCH=8
 
 usage() {
     cat <<EOF
-用法: sh $(basename "$0") <包名> [--watch N]
-  <包名>       必填，例如 com.example.app
+用法: sh $(basename "$0") [包名] [--watch N]
+  包名         可选，默认 com.flydigi.waspwing.experimental
   --watch N    可选，抓 N 秒实时 logcat 让用户复现（默认 8 秒；0 表示不抓）
 环境变量:
   ANDROID_SERIAL  多设备时指定序列号
@@ -47,12 +48,11 @@ while [ $# -gt 0 ]; do
         -*)
             echo "未知参数: $1"; usage; exit 1 ;;
         *)
-            if [ -z "$PKG" ]; then PKG="$1"; else echo "多余参数: $1"; usage; exit 1; fi
+            if [ "$PKG_EXPLICIT" -eq 0 ]; then PKG="$1"; PKG_EXPLICIT=1; else echo "多余参数: $1"; usage; exit 1; fi
             shift ;;
     esac
 done
 
-[ -n "$PKG" ] || { usage; exit 1; }
 case "$PKG" in
     *[!A-Za-z0-9._:]*) echo "包名含非法字符: $PKG"; exit 1 ;;
 esac
