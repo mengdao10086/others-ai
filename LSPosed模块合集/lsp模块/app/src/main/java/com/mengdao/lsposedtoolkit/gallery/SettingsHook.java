@@ -2,9 +2,11 @@ package com.mengdao.lsposedtoolkit.gallery;
 
 import com.mengdao.lsposedtoolkit.Logs;
 import android.content.Context;
+import android.content.res.ColorStateList;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
@@ -17,6 +19,9 @@ import java.lang.ref.WeakReference;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
+import java.util.Collections;
+import java.util.Map;
+import java.util.WeakHashMap;
 
 import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedBridge;
@@ -37,6 +42,16 @@ final class SettingsHook {
     private static final String CONTROLS_TAG = "mengdao_gallery_analyze_controls";
     private static final int BUTTON_HEIGHT_DP = 32;
     private static final int BUTTON_GAP_DP = 6;
+    /** 0-3 时「加速」用蓝色；绑核失败用红色；4-6 的「降级」用主题默认色。 */
+    private static final int BOOST_COLOR_ACCELERATE = 0xFF2196F3;
+    private static final int BOOST_COLOR_FAILED = 0xFFF44336;
+    /** 等待绑核结果时按钮压暗。 */
+    private static final float PENDING_ALPHA = 0.5f;
+    /** 4-6「降级」隐藏手势：500ms 内三连点激活 4-7。 */
+    private static final long GESTURE_WINDOW_MS = 500L;
+    private static final int GESTURE_CLICKS = 3;
+    /** 三连点已发出、等待 aicr 首个回报的过渡压暗时长。 */
+    private static final long MAX_UI_PENDING_MS = 1000L;
     /** 圆角半径是高度的一半，文本两侧各留半个高度后语义上就贴住圆角。 */
     private static final int BUTTON_TEXT_SLACK_DP = 2;
     private static final String FRAGMENT_CLASS = "com.miui.gallery.ui.GallerySettingsFragment";
@@ -45,11 +60,18 @@ final class SettingsHook {
             "androidx.preference.Preference"
     };
 
+    /** 主题默认文字色，用于从蓝色「加速」恢复「启动 / 降级」；按按钮弱引用保存。 */
+    private static final Map<Button, ColorStateList> sButtonTextColors =
+            Collections.synchronizedMap(new WeakHashMap<>());
+
     private static ClassLoader sClassLoader;
     private static WeakReference<Object> sPreference = new WeakReference<>(null);
     private static WeakReference<View> sItemView = new WeakReference<>(null);
     private static Handler sHandler;
     private static volatile boolean sPolling;
+    private static volatile int sGestureClicks;
+    private static volatile long sGestureUntil;
+    private static volatile long sMaxPendingAt;
 
     private static final Runnable POLL = new Runnable() {
         @Override
@@ -68,6 +90,103 @@ final class SettingsHook {
             }
         }
     };
+
+    private static final Runnable REFRESH_ON_STATE = new Runnable() {
+        @Override
+        public void run() {
+            if (!sPolling) {
+                return;
+            }
+            try {
+                refreshStatus();
+            } catch (Throwable t) {
+                                Logs.status("SettingsHook:onAnalyzeStateChanged", "" + "refresh failed: " + t);
+            }
+        }
+    };
+
+    /** 收到 aicr 状态广播后立即刷新，避免 pending/失败要等 2 秒轮询。 */
+    static void onAnalyzeStateChanged() {
+        Handler handler = sHandler;
+        if (sPolling && handler != null) {
+            handler.post(REFRESH_ON_STATE);
+        }
+    }
+
+    private static final Runnable GESTURE_TIMEOUT = new Runnable() {
+        @Override
+        public void run() {
+            if (sGestureClicks <= 0) {
+                return;
+            }
+            clearGesture();
+            if (AnalyzeControl.isRunning()
+                    && AnalyzeControl.boostState() == AicrProtocol.BOOST_STATE_BOOSTED) {
+                // 未凑够三连点：按正常降级处理
+                AnalyzeControl.start();
+            }
+            refreshNow();
+        }
+    };
+
+    /** 启动按钮点击：4-6「降级」走隐藏三连点手势，其余保持原行为。 */
+    private static void onStartButtonClick() {
+        DozeWhitelist.markManualStart();
+        if (AnalyzeControl.isRunning()
+                && AnalyzeControl.boostState() == AicrProtocol.BOOST_STATE_BOOSTED) {
+            handleDegradeGesture();
+            return;
+        }
+        AnalyzeControl.start();
+    }
+
+    private static void handleDegradeGesture() {
+        long now = SystemClock.elapsedRealtime();
+        boolean started = false;
+        if (sGestureClicks > 0 && now <= sGestureUntil) {
+            sGestureClicks++;
+        } else {
+            sGestureClicks = 1;
+            sGestureUntil = now + GESTURE_WINDOW_MS;
+            started = true;
+        }
+        if (sGestureClicks >= GESTURE_CLICKS) {
+            clearGesture();
+            sMaxPendingAt = now;
+            AnalyzeControl.activateMax();
+            refreshNow();
+            return;
+        }
+        Handler handler = sHandler;
+        if (started && handler != null) {
+            handler.removeCallbacks(GESTURE_TIMEOUT);
+            handler.postDelayed(GESTURE_TIMEOUT, GESTURE_WINDOW_MS);
+        }
+        refreshNow();
+    }
+
+    private static void clearGesture() {
+        sGestureClicks = 0;
+        sGestureUntil = 0L;
+        Handler handler = sHandler;
+        if (handler != null) {
+            handler.removeCallbacks(GESTURE_TIMEOUT);
+        }
+    }
+
+    /** 停止/离开页面时同时取消未完成的手势与过渡态。 */
+    private static void cancelBoostGesture() {
+        clearGesture();
+        sMaxPendingAt = 0L;
+    }
+
+    private static void refreshNow() {
+        try {
+            refreshStatus();
+        } catch (Throwable t) {
+            Logs.status("SettingsHook:refreshNow", "" + "refresh failed: " + t);
+        }
+    }
 
     private SettingsHook() {
     }
@@ -232,13 +351,13 @@ final class SettingsHook {
             start.setOnClickListener(new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
-                    DozeWhitelist.markManualStart();
-                    AnalyzeControl.start();
+                    onStartButtonClick();
                 }
             });
             stop.setOnClickListener(new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
+                    cancelBoostGesture();
                     DozeWhitelist.onManualStopRequested();
                     AnalyzeControl.stop();
                 }
@@ -308,6 +427,7 @@ final class SettingsHook {
         button.setMinHeight(0);
         button.setMinimumHeight(0);
         button.setPadding(0, 0, 0, 0);
+        sButtonTextColors.put(button, button.getTextColors());
         return button;
     }
 
@@ -336,6 +456,7 @@ final class SettingsHook {
 
     private static void toggleAnalyze() {
         if (AnalyzeControl.isRunning()) {
+            cancelBoostGesture();
             DozeWhitelist.onManualStopRequested();
             AnalyzeControl.stop();
         } else {
@@ -436,6 +557,7 @@ final class SettingsHook {
         if (sHandler != null) {
             sHandler.removeCallbacks(POLL);
         }
+        cancelBoostGesture();
     }
 
     private static void refreshStatus() throws Exception {
@@ -454,7 +576,8 @@ final class SettingsHook {
     private static void updateControls(View itemView, Object preference) throws Exception {
         boolean running = AnalyzeControl.isRunning();
         boolean canceled = running && AnalyzeControl.isCanceled();
-        boolean bigBound = running && AnalyzeControl.isBigBound();
+        int boostState = running ? AnalyzeControl.boostState() : AicrProtocol.BOOST_STATE_NONE;
+        boolean boostFailed = running && AnalyzeControl.boostFailed();
         setSummary(preference, summaryText());
 
         View controls = itemView.findViewWithTag(CONTROLS_TAG);
@@ -464,10 +587,7 @@ final class SettingsHook {
                 View first = row.getChildAt(0);
                 View second = row.getChildAt(1);
                 if (first instanceof Button) {
-                    Button startButton = (Button) first;
-                    // 运行中未绑核时保留可点：再点一次只追加绑大核，不重启分析
-                    setButtonText(startButton, bigBound ? "已加速" : "启动");
-                    startButton.setEnabled(!running || (!canceled && !bigBound));
+                    updateBoostButton((Button) first, running, canceled, boostState, boostFailed);
                 }
                 if (second instanceof Button) {
                     setButtonText((Button) second, canceled ? "停止中" : "停止");
@@ -483,6 +603,105 @@ final class SettingsHook {
                 setButtonText(single, "启动");
                 single.setEnabled(true);
             }
+        }
+    }
+
+    /**
+     * 启动按钮同时承担加速开关：未运行=启动，0-3=蓝「加速」，
+     * 等待结果=压暗不可点，失败=红「加速」，4-6=默认色「降级」，
+     * 4-6 的「降级」隐藏三连点后可升 4-7（蓝色「降级」）。
+     */
+    private static void updateBoostButton(Button button, boolean running, boolean canceled,
+                                          int boostState, boolean boostFailed) {
+        long now = SystemClock.elapsedRealtime();
+        if (!running) {
+            cancelBoostGesture();
+            setButtonText(button, "启动");
+            restoreButtonTextColor(button);
+            setButtonAlpha(button, 1f);
+            button.setEnabled(true);
+            return;
+        }
+        if (canceled) {
+            cancelBoostGesture();
+            setButtonText(button, "启动");
+            restoreButtonTextColor(button);
+            setButtonAlpha(button, 1f);
+            button.setEnabled(false);
+            return;
+        }
+        if (boostState == AicrProtocol.BOOST_STATE_PENDING) {
+            cancelBoostGesture();
+            setButtonText(button, "加速");
+            setButtonTextColor(button, BOOST_COLOR_ACCELERATE);
+            setButtonAlpha(button, PENDING_ALPHA);
+            button.setEnabled(false);
+            return;
+        }
+        if (boostState == AicrProtocol.BOOST_STATE_MAX_PENDING) {
+            cancelBoostGesture();
+            setButtonText(button, "降级");
+            restoreButtonTextColor(button);
+            setButtonAlpha(button, PENDING_ALPHA);
+            button.setEnabled(false);
+            return;
+        }
+        if (boostState == AicrProtocol.BOOST_STATE_MAX) {
+            cancelBoostGesture();
+            setButtonText(button, "降级");
+            setButtonTextColor(button, BOOST_COLOR_ACCELERATE);
+            setButtonAlpha(button, 1f);
+            button.setEnabled(true);
+            return;
+        }
+        if (boostState == AicrProtocol.BOOST_STATE_BOOSTED) {
+            if (sMaxPendingAt > 0) {
+                if (now - sMaxPendingAt < MAX_UI_PENDING_MS) {
+                    setButtonText(button, "降级");
+                    restoreButtonTextColor(button);
+                    setButtonAlpha(button, PENDING_ALPHA);
+                    button.setEnabled(false);
+                    return;
+                }
+                sMaxPendingAt = 0L;
+            }
+            if (sGestureClicks > 0) {
+                // 手势窗口内或定时器尚未执行：保持压暗可点，由 GESTURE_TIMEOUT 收尾
+                setButtonText(button, "降级");
+                restoreButtonTextColor(button);
+                setButtonAlpha(button, PENDING_ALPHA);
+                button.setEnabled(true);
+                return;
+            }
+            setButtonText(button, "降级");
+            restoreButtonTextColor(button);
+            setButtonAlpha(button, 1f);
+            button.setEnabled(true);
+            return;
+        }
+        cancelBoostGesture();
+        setButtonText(button, "加速");
+        setButtonTextColor(button, boostFailed ? BOOST_COLOR_FAILED : BOOST_COLOR_ACCELERATE);
+        setButtonAlpha(button, 1f);
+        button.setEnabled(true);
+    }
+
+    private static void setButtonAlpha(Button button, float alpha) {
+        if (button.getAlpha() != alpha) {
+            button.setAlpha(alpha);
+        }
+    }
+
+    private static void setButtonTextColor(Button button, int color) {
+        if (button.getCurrentTextColor() != color) {
+            button.setTextColor(color);
+        }
+    }
+
+    private static void restoreButtonTextColor(Button button) {
+        ColorStateList colors = sButtonTextColors.get(button);
+        if (colors != null && button.getTextColors() != colors) {
+            button.setTextColor(colors);
         }
     }
 

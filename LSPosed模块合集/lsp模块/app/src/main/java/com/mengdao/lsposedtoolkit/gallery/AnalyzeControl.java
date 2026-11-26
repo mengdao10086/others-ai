@@ -121,7 +121,7 @@ final class AnalyzeControl {
         Context context = appContext();
         AicrStateReceiver.ensureRegistered(context);
         if (isRunning()) {
-            // 分析已经（自动）跑起来：不重启，只把分析线程绑到 4-6
+            // 分析已经在跑：不重启，只在 0-3 / 4-6 之间切换
             AicrTrigger.sendBindBig(context);
             return;
         }
@@ -129,10 +129,26 @@ final class AnalyzeControl {
         AicrTrigger.sendStart(context);
     }
 
-    /** 分析线程当前是否已绑大核；未运行或状态过期返回 false。 */
-    static boolean isBigBound() {
+    /** 隐藏手势：仅从 4-6 激活 4-7；非 4-6 态忽略。 */
+    static void activateMax() {
+        Context context = appContext();
+        AicrStateReceiver.ensureRegistered(context);
+        if (AicrStateReceiver.boostState() != AicrProtocol.BOOST_STATE_BOOSTED) {
+            return;
+        }
+        AicrTrigger.sendBindMax(context);
+    }
+
+    /** 加速状态：0=0-3，1=等待结果，2=已绑 4-6；未运行或状态过期返回 0。 */
+    static int boostState() {
         AicrStateReceiver.ensureRegistered(appContext());
-        return AicrStateReceiver.bigBound();
+        return AicrStateReceiver.boostState();
+    }
+
+    /** 最近一次加速是否失败。 */
+    static boolean boostFailed() {
+        AicrStateReceiver.ensureRegistered(appContext());
+        return AicrStateReceiver.boostFailed();
     }
 
     static void stop() {

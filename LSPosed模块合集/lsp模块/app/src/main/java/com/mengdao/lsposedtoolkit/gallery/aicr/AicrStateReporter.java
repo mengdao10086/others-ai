@@ -123,8 +123,8 @@ final class AicrStateReporter {
             Handler handler = handler();
             if (normalized == STATUS_IDLE) {
                 stopLoop();
-                // 分析停止：退出大核模式并绑回 0-3
-                AicrCpuAffinity.stopManual();
+                // 分析停止：退出加速并绑回 0-3
+                AicrCpuAffinity.stopBoost();
                 RecentsLock.onRunStopped(context());
                 if (handler != null) {
                     handler.post(IDLE_REPORT);
@@ -137,14 +137,9 @@ final class AicrStateReporter {
                 return;
             }
             if (previous == STATUS_IDLE) {
-                // 空闲 → 运行：只有手动启动走大核，其余分析走小核
-                boolean cpuManual = AicrCpuAffinity.consumeManualStart();
+                // 空闲 → 运行：手动与自动都从 0-3 开始，加速由设置页逐档触发
                 boolean recentsManual = RecentsLock.consumeManualRequested();
-                if (cpuManual) {
-                    AicrCpuAffinity.startManual();
-                } else {
-                    AicrCpuAffinity.bindSmall();
-                }
+                AicrCpuAffinity.bindSmall();
                 if (recentsManual) {
                     RecentsLock.onManualRunStarted(context());
                 }
@@ -424,8 +419,11 @@ final class AicrStateReporter {
                 intent.putExtra(AicrProtocol.EXTRA_DETAIL, detail);
             }
             intent.putExtra(AicrProtocol.EXTRA_STARTED_AT, runningStartTime());
+            intent.putExtra(AicrProtocol.EXTRA_BOOST_STATE, AicrCpuAffinity.boostState());
+            intent.putExtra(AicrProtocol.EXTRA_BOOST_FAILED,
+                    AicrCpuAffinity.boostFailed() ? 1 : 0);
             intent.putExtra(AicrProtocol.EXTRA_BIG_BOUND,
-                    AicrCpuAffinity.isManualBound() ? 1 : 0);
+                    AicrCpuAffinity.isBoosted() ? 1 : 0);
             intent.putExtra(RecentsLock.EXTRA_WHITELIST_FAILED,
                     RecentsLock.whitelistFailed() ? 1 : 0);
             context.sendBroadcast(intent);

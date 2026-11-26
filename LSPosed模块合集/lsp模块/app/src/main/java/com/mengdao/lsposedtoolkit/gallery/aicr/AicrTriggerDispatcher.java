@@ -36,12 +36,17 @@ final class AicrTriggerDispatcher {
         return AicrProtocol.ACTION_START.equals(action)
                 || AicrProtocol.ACTION_STOP.equals(action)
                 || AicrProtocol.ACTION_QUERY.equals(action)
-                || AicrProtocol.ACTION_BIND_BIG.equals(action);
+                || AicrProtocol.ACTION_BIND_BIG.equals(action)
+                || AicrProtocol.ACTION_BIND_MAX.equals(action);
     }
 
     static void dispatch(Context fallback, String action, String source) {
         if (AicrProtocol.ACTION_BIND_BIG.equals(action)) {
-            bindBigCore(source);
+            toggleBoost(source);
+            return;
+        }
+        if (AicrProtocol.ACTION_BIND_MAX.equals(action)) {
+            activateMax(source);
             return;
         }
         if (AicrProtocol.ACTION_QUERY.equals(action)) {
@@ -65,10 +70,8 @@ final class AicrTriggerDispatcher {
                 return;
             }
             if (start) {
-                // 手动启动：大核 4-6，并在分析期间每 3 秒重绑；状态转运行时会再确认一次。
+                // 手动启动与自动分析一致，默认 0-3；加速由 AICR_BIND_BIG 在 0-3/4-6 之间切换。
                 RecentsLock.markManualRequested();
-                AicrCpuAffinity.markManualStart();
-                AicrCpuAffinity.startManual();
             }
             String method = start
                     ? AicrProtocol.METHOD_START_UNLIMITED
@@ -90,26 +93,45 @@ final class AicrTriggerDispatcher {
                     + " from " + source + "): " + t);
         } finally {
             if (!start) {
-                // 分析停止：退出手动模式并绑回小核 0-3。
-                AicrCpuAffinity.stopManual();
+                // 分析停止：退出加速并绑回小核 0-3。
+                AicrCpuAffinity.stopBoost();
             }
         }
     }
 
-    /** 运行中追加绑核：只调亲和性，不重启分析、不改 RunningStatus。 */
-    private static void bindBigCore(String source) {
+    /** 运行中切换加速：只调亲和性，不重启分析、不改 RunningStatus。 */
+    private static void toggleBoost(String source) {
         try {
             if (!AicrStateReporter.isRunningNow()) {
-                                Logs.status("aicr.dispatch:降级", "" + "bind big cores ignored, analysis not running ("
+                                Logs.status("aicr.dispatch:降级", "" + "boost toggle ignored, analysis not running ("
                         + source + ")");
                 return;
             }
-            AicrCpuAffinity.startManual();
-                        Logs.status("aicr.dispatch:生效", "" + "aicr bound to big cores 4-6 (" + source + ")");
-            // 绑定状态是进程内静态值，立即回报一次，设置页不必等 10 秒心跳
-            AicrStateReporter.reportCurrentNow();
+            boolean wasBoosted = AicrCpuAffinity.isBoosted();
+            AicrCpuAffinity.toggleBoost();
+                        Logs.status("aicr.dispatch:生效", "" + "aicr "
+                    + (wasBoosted ? "degrade requested" : "boost requested")
+                    + " (" + source + ")");
+            // 状态变化由 AicrCpuAffinity 自行立即回报，设置页不必等心跳
         } catch (Throwable t) {
-                        Logs.status("AicrTriggerDispatcher:113", "" + "bind big cores failed (" + source + "): " + t);
+                        Logs.status("AicrTriggerDispatcher:113", "" + "boost toggle failed (" + source + "): " + t);
+        }
+    }
+
+    /** 隐藏手势：从 4-6 激活 4-7；失败由 AicrCpuAffinity 静默回 4-6。 */
+    private static void activateMax(String source) {
+        try {
+            if (!AicrStateReporter.isRunningNow()) {
+                                Logs.status("aicr.dispatch:降级", "" + "max activate ignored, analysis not running ("
+                        + source + ")");
+                return;
+            }
+            AicrCpuAffinity.activateMax();
+                        Logs.status("aicr.dispatch:生效", "" + "aicr max activate requested ("
+                    + source + ")");
+        } catch (Throwable t) {
+                        Logs.status("AicrTriggerDispatcher:activateMax", "" + "max activate failed ("
+                    + source + "): " + t);
         }
     }
 

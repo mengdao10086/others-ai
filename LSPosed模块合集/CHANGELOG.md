@@ -2,6 +2,7 @@
 
 ## 未发布 — 2026-11-26
 
+- 相册分析加速改为 0-3 / 4-6 二态：手动「启动」与自动分析默认都绑 0-3；运行中蓝字「加速」升到 4-6，变默认色「降级」可点回 0-3；绑核失败（cpuset 拒绝等）红字「加速」可重试，点击后按钮压暗至结果返回（3 秒超时按失败）；停止后恢复 0-3，加速期间每 3 秒重绑，状态随广播回传并落盘
 - 新增超级岛临时保护（作用域 `android`/system_server）：hook `DynamicIslandService` 的 add/del 事件，维护超级岛内 `pkg@userId`；`killOnce` 前命中即跳过。不进入省电策略 30 秒缓存，读不到时 fail-open；焦点通知若以岛展示也经同一服务覆盖
 - 无限制设置立即生效：`PowerPolicyReader` 监听 `content://com.miui.powerkeeper.configure/userTable` 变更并清空 30 秒缓存，保留 TTL 兜底；监听失败 fail-open
 - 新增 B站「已关注」底部选项弹层只显示一行的修复（作用域 `tv.danmaku.bili`）：`onStart` 后把列表高度改为 `wrap_content`（长列表上限 80% 屏高）并重设窗口高度

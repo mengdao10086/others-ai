@@ -2,11 +2,11 @@ package com.mengdao.lsposedtoolkit.gallery.aicr;
 
 
 import com.mengdao.lsposedtoolkit.Logs;
+import com.mengdao.lsposedtoolkit.gallery.AicrProtocol;
 import android.content.Context;
 import android.content.pm.ApplicationInfo;
 import android.os.Handler;
 import android.os.HandlerThread;
-import android.os.SystemClock;
 
 import java.io.File;
 
@@ -16,8 +16,12 @@ import de.robv.android.xposed.XposedHelpers;
  * aicr 分析线程的 CPU 亲和性控制。
  *
  * 只作用于 aicr 自己命名的 AISearchWork* 线程（comm 截断到 15 字符，按前缀匹配）。
- * 手动启动后绑大核 4-6，并每 3 秒重绑一次：aicr 自己会调 shieldCPU(tid, 4) 把该线程绑回低核。
- * 其它分析与停止后绑小核 0-3。原生库加载失败只记日志，不影响分析。
+ * 手动启动与自动分析默认都绑小核 0-3；设置页「加速」升到 4-6，
+ * 再点「降级」回到 0-3。4-6 的「降级」上另有隐藏三连点，可升到 4-7；
+ * 4-7 失败静默回 4-6，不退出加速。
+ * 绑核结果以读回的真实亲和性为准，失败或超时上报失败。
+ * 确认成功后每 3 秒重绑一次：aicr 自己会调 shieldCPU(tid, 4) 把该线程绑回低核。
+ * 停止后绑回 0-3。原生库加载失败只记日志，不影响分析。
  */
 final class AicrCpuAffinity {
 
@@ -26,19 +30,24 @@ final class AicrCpuAffinity {
     private static final String ABI = "arm64-v8a";
     private static final String TARGET_THREAD = "AISearchWorkThr";
     private static final String AFFINITY_THREAD_NAME = "mengdao-aicr-affinity";
-    private static final long MANUAL_WINDOW_MS = 5000L;
-    private static final long MANUAL_REBIND_MS = 3000L;
+    private static final long REBIND_INTERVAL_MS = 3000L;
+    /** 等待绑核结果期间的重试间隔：比维护期短，尽快拿到成功/失败。 */
+    private static final long PENDING_RETRY_MS = 500L;
+    /** 压暗等待上限；超时未见结果按失败处理。 */
+    private static final long BOOST_PENDING_TIMEOUT_MS = 3000L;
     private static final int ENOENT = 2;
     private static final int EINVAL = 22;
 
-    static final int MASK_BIG = 0x70;   // cpu 4-6
     static final int MASK_SMALL = 0x0F; // cpu 0-3
+    static final int MASK_BIG = 0x70;   // cpu 4-6
+    static final int MASK_MAX = 0xF0;   // cpu 4-7，隐藏档
 
     private static volatile String sModulePath;
     private static boolean sLoadTried;
     private static boolean sAvailable;
-    private static volatile long sManualAt;
-    private static volatile boolean sManualActive;
+    private static volatile boolean sBoosted;
+    private static volatile int sBoostState = AicrProtocol.BOOST_STATE_NONE;
+    private static volatile boolean sBoostFailed;
     private static HandlerThread sThread;
     private static Handler sHandler;
     private static boolean sThreadInitialized;
@@ -53,27 +62,56 @@ final class AicrCpuAffinity {
         sModulePath = modulePath;
     }
 
-    /** 标记这一次「空闲 → 运行」是手动启动，5 秒内有效。 */
-    static void markManualStart() {
-        sManualAt = SystemClock.elapsedRealtime();
+    /** 是否已确认绑到大核（4-6 或隐藏的 4-7）。 */
+    static boolean isBoosted() {
+        return sBoostState == AicrProtocol.BOOST_STATE_BOOSTED
+                || sBoostState == AicrProtocol.BOOST_STATE_MAX;
     }
 
-    /** 取走手动启动标记；过期的标记按自动启动处理。 */
-    static boolean consumeManualStart() {
-        long at = sManualAt;
-        sManualAt = 0L;
-        return at > 0L && SystemClock.elapsedRealtime() - at <= MANUAL_WINDOW_MS;
+    /** 0=0-3，1=等待绑核结果，2=已绑 4-6。 */
+    static int boostState() {
+        return sBoostState;
     }
 
-    /** 当前是否处于手动大核绑定状态；分析停止时由 stopManual 复位。 */
-    static boolean isManualBound() {
-        return sManualActive;
+    /** 最近一次加速是否失败（仅 0-3 态有意义）。 */
+    static boolean boostFailed() {
+        return sBoostFailed;
     }
 
-    /** 手动模式：立即绑 4-6，并每 3 秒检查/重绑一次，抵消 aicr 的 shieldCPU 或 cpuset 变化。 */
-    static void startManual() {
-        sManualActive = true;
+    /** 在 0-3 与 4-6 之间切换；进入 4-6 前先置 pending，读到真实亲和性后才算成功。 */
+    static synchronized void toggleBoost() {
+        if (sBoostState == AicrProtocol.BOOST_STATE_PENDING
+                || sBoostState == AicrProtocol.BOOST_STATE_MAX_PENDING) {
+            return;
+        }
+        if (sBoostState == AicrProtocol.BOOST_STATE_BOOSTED
+                || sBoostState == AicrProtocol.BOOST_STATE_MAX) {
+            unboost();
+            return;
+        }
+        sBoosted = true;
+        sBoostState = AicrProtocol.BOOST_STATE_PENDING;
+        sBoostFailed = false;
         sLastTid = -2;
+        // 先发 pending，让按钮立即压暗；绑核结果由后续回报覆盖
+        notifyReporter();
+        startRebind();
+        schedulePendingTimeout();
+    }
+
+    /** 隐藏手势：仅从 4-6 升到 4-7；失败静默回 4-6，不置失败标记。 */
+    static synchronized void activateMax() {
+        if (sBoostState != AicrProtocol.BOOST_STATE_BOOSTED) {
+            return;
+        }
+        sBoostState = AicrProtocol.BOOST_STATE_MAX_PENDING;
+        sLastTid = -2;
+        notifyReporter();
+        startRebind();
+        schedulePendingTimeout();
+    }
+
+    private static void startRebind() {
         Handler handler = handler();
         if (handler != null) {
             handler.removeCallbacks(REBIND);
@@ -83,42 +121,158 @@ final class AicrCpuAffinity {
         }
     }
 
-    /** 退出手动模式并绑回 0-3。 */
-    static void stopManual() {
-        sManualActive = false;
+    private static void schedulePendingTimeout() {
+        Handler handler = handler();
+        if (handler != null) {
+            handler.removeCallbacks(PENDING_TIMEOUT);
+            handler.postDelayed(PENDING_TIMEOUT, BOOST_PENDING_TIMEOUT_MS);
+        }
+    }
+
+    /** 退出加速并绑回 0-3。 */
+    static synchronized void stopBoost() {
+        unboost();
+    }
+
+    /** 自动分析从 0-3 开始，同时清掉上一轮遗留的加速/失败状态。 */
+    static synchronized void bindSmall() {
+        unboost();
+    }
+
+    /** 必须在持有类锁时调用。 */
+    private static void unboost() {
+        sBoosted = false;
+        sBoostState = AicrProtocol.BOOST_STATE_NONE;
+        sBoostFailed = false;
         sLastTid = -2;
+        cancelCallbacks();
+        postBind(MASK_SMALL);
+        notifyReporter();
+    }
+
+    private static void cancelCallbacks() {
         Handler handler = sHandler;
         if (handler != null) {
             handler.removeCallbacks(REBIND);
+            handler.removeCallbacks(PENDING_TIMEOUT);
         }
-        postBind(MASK_SMALL);
     }
 
-    static void bindSmall() {
+    /** 读回亲和性确认已绑到目标档位；只有 pending 态才改变 UI 结果。 */
+    private static synchronized void onBindSuccess() {
+        if (sBoostState == AicrProtocol.BOOST_STATE_PENDING) {
+            sBoostState = AicrProtocol.BOOST_STATE_BOOSTED;
+        } else if (sBoostState == AicrProtocol.BOOST_STATE_MAX_PENDING) {
+            sBoostState = AicrProtocol.BOOST_STATE_MAX;
+        } else {
+            return;
+        }
+        sBoostFailed = false;
+        Handler handler = sHandler;
+        if (handler != null) {
+            handler.removeCallbacks(PENDING_TIMEOUT);
+        }
+        notifyReporter();
+    }
+
+    /** 绑核失败：回 0-3 并置失败标记，等用户重试。 */
+    private static synchronized void failBoost() {
+        if (sBoostState != AicrProtocol.BOOST_STATE_PENDING) {
+            return;
+        }
+        sBoosted = false;
+        sBoostState = AicrProtocol.BOOST_STATE_NONE;
+        sBoostFailed = true;
+        sLastTid = -2;
+        cancelCallbacks();
         postBind(MASK_SMALL);
+        notifyReporter();
+    }
+
+    /** 4-7 失败：静默回 4-6，不置失败标记、不报红。 */
+    private static synchronized void failMax() {
+        if (sBoostState != AicrProtocol.BOOST_STATE_MAX_PENDING) {
+            return;
+        }
+        sBoostState = AicrProtocol.BOOST_STATE_BOOSTED;
+        sBoostFailed = false;
+        Handler handler = sHandler;
+        if (handler != null) {
+            handler.removeCallbacks(PENDING_TIMEOUT);
+        }
+        postBind(MASK_BIG);
+        notifyReporter();
+    }
+
+    private static final Runnable PENDING_TIMEOUT = new Runnable() {
+        @Override
+        public void run() {
+            if (sBoostState == AicrProtocol.BOOST_STATE_PENDING) {
+                if (Logs.ENABLED) {
+                    logOnce("boost pending timeout");
+                }
+                failBoost();
+            } else if (sBoostState == AicrProtocol.BOOST_STATE_MAX_PENDING) {
+                failMax();
+            }
+        }
+    };
+
+    /** 状态变化后立即回报，设置页不必等 10 秒心跳。 */
+    private static void notifyReporter() {
+        Handler handler = sHandler;
+        if (handler != null) {
+            handler.post(new Runnable() {
+                @Override
+                public void run() {
+                    AicrStateReporter.reportCurrentNow();
+                }
+            });
+        } else {
+            AicrStateReporter.reportCurrentNow();
+        }
     }
 
     private static final Runnable REBIND = new Runnable() {
         @Override
         public void run() {
-            if (!sManualActive) {
+            if (!sBoosted) {
                 return;
             }
             monitorAndRebind();
             Handler handler = sHandler;
-            if (handler != null && sManualActive) {
-                handler.postDelayed(this, MANUAL_REBIND_MS);
+            if (handler != null && sBoosted) {
+                boolean pending = sBoostState == AicrProtocol.BOOST_STATE_PENDING
+                        || sBoostState == AicrProtocol.BOOST_STATE_MAX_PENDING;
+                handler.postDelayed(this, pending ? PENDING_RETRY_MS : REBIND_INTERVAL_MS);
             }
         }
     };
 
+    /** 当前档位对应的 CPU 掩码。 */
+    private static int targetMask() {
+        if (sBoostState == AicrProtocol.BOOST_STATE_MAX_PENDING
+                || sBoostState == AicrProtocol.BOOST_STATE_MAX) {
+            return MASK_MAX;
+        }
+        if (sBoostState == AicrProtocol.BOOST_STATE_PENDING
+                || sBoostState == AicrProtocol.BOOST_STATE_BOOSTED) {
+            return MASK_BIG;
+        }
+        return MASK_SMALL;
+    }
+
     /**
-     * 读目标线程的真实亲和性，和 4-6 不一致就重绑。
+     * 读目标线程的真实亲和性，和当前档位不一致就重绑。
      * 只有重绑失败才记日志，成功路径静默：aicr 会周期性把线程改回低核，
      * 每次成功重绑都记会让日志被同一事实刷满。
      */
     private static void monitorAndRebind() {
-        if (!load()) {
+        if (!load() || !sBoosted) {
+            return;
+        }
+        int target = targetMask();
+        if (target == MASK_SMALL) {
             return;
         }
         int[] state = new int[2];
@@ -154,22 +308,34 @@ final class AicrCpuAffinity {
         int tid = state[0];
         int mask = state[1];
         sLastTid = tid;
-        if (mask == MASK_BIG) {
+        if (mask == target) {
+            onBindSuccess();
             return;
         }
 
-        int applied = nativeBindThread(MASK_BIG, TARGET_THREAD);
+        int applied = nativeBindThread(target, TARGET_THREAD);
+        if (applied == -ENOENT) {
+            // 线程暂时不在：保持 pending，由超时兜底
+            return;
+        }
         int after = -1;
         if (nativeThreadState(TARGET_THREAD, state) == 0) {
             after = state[1];
         }
-        if (after != MASK_BIG) {
-            int errno = applied < 0 ? -applied : EINVAL;
-            if (Logs.ENABLED) {
-                logOnce(errno == EINVAL
-                        ? "cpu affinity blocked by cpuset (errno=22)"
-                        : "cpu affinity rebind failed (errno=" + errno + ")");
-            }
+        if (after == target) {
+            onBindSuccess();
+            return;
+        }
+        int errno = applied < 0 ? -applied : EINVAL;
+        if (Logs.ENABLED) {
+            logOnce(errno == EINVAL
+                    ? "cpu affinity blocked by cpuset (errno=22)"
+                    : "cpu affinity rebind failed (errno=" + errno + ")");
+        }
+        if (sBoostState == AicrProtocol.BOOST_STATE_PENDING) {
+            failBoost();
+        } else if (sBoostState == AicrProtocol.BOOST_STATE_MAX_PENDING) {
+            failMax();
         }
     }
 

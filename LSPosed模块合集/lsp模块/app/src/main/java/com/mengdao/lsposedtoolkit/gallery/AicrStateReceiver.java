@@ -29,7 +29,8 @@ final class AicrStateReceiver extends BroadcastReceiver {
     private static final String KEY_PROGRESS = "progress";
     private static final String KEY_DETAIL = "detail";
     private static final String KEY_STARTED_AT = "started_at";
-    private static final String KEY_BIG_BOUND = "big_bound";
+    private static final String KEY_BOOST_STATE = "boost_state";
+    private static final String KEY_BOOST_FAILED = "boost_failed";
     private static final String KEY_SAVED_AT = "saved_at";
 
     private static final AicrStateReceiver INSTANCE = new AicrStateReceiver();
@@ -38,7 +39,8 @@ final class AicrStateReceiver extends BroadcastReceiver {
     private static volatile int sProgress = -1;
     private static volatile String sDetail = "";
     private static volatile long sStartedAt;
-    private static volatile boolean sBigBound;
+    private static volatile int sBoostState = AicrProtocol.BOOST_STATE_NONE;
+    private static volatile boolean sBoostFailed;
     private static volatile long sUpdatedAt;
     private static volatile boolean sRegistered;
     private static volatile boolean sWhitelistFailed;
@@ -47,7 +49,8 @@ final class AicrStateReceiver extends BroadcastReceiver {
     private static int sPersistedProgress = Integer.MIN_VALUE;
     private static String sPersistedDetail = "";
     private static long sPersistedStartedAt;
-    private static boolean sPersistedBigBound;
+    private static int sPersistedBoostState;
+    private static boolean sPersistedBoostFailed;
 
     private AicrStateReceiver() {
     }
@@ -101,12 +104,19 @@ final class AicrStateReceiver extends BroadcastReceiver {
             }
         }
         sStartedAt = intent.getLongExtra(AicrProtocol.EXTRA_STARTED_AT, 0L);
-        // 字段缺失或已停止时按未绑核处理（向前兼容旧版 aicr 侧广播）
-        sBigBound = sStatus > 0
-                && intent.getIntExtra(AicrProtocol.EXTRA_BIG_BOUND, 0) == 1;
+        // 字段缺失或已停止时按未加速处理（向前兼容只有 big_bound 的旧广播）
+        if (sStatus > 0) {
+            sBoostState = readBoostState(intent);
+            sBoostFailed = sBoostState == AicrProtocol.BOOST_STATE_NONE
+                    && intent.getIntExtra(AicrProtocol.EXTRA_BOOST_FAILED, 0) == 1;
+        } else {
+            sBoostState = AicrProtocol.BOOST_STATE_NONE;
+            sBoostFailed = false;
+        }
         sWhitelistFailed = intent.getIntExtra(RecentsLock.EXTRA_WHITELIST_FAILED, 0) == 1;
         sUpdatedAt = System.currentTimeMillis();
         persist(context);
+        SettingsHook.onAnalyzeStateChanged();
         if (sStatus > 0 && DozeWhitelist.manualStartRecent()) {
             DozeWhitelist.acquire(context);
         } else if (sStatus == 0) {
@@ -126,7 +136,8 @@ final class AicrStateReceiver extends BroadcastReceiver {
             boolean changed = sStatus != sPersistedStatus
                     || sProgress != sPersistedProgress
                     || sStartedAt != sPersistedStartedAt
-                    || sBigBound != sPersistedBigBound
+                    || sBoostState != sPersistedBoostState
+                    || sBoostFailed != sPersistedBoostFailed
                     || !detail.equals(sPersistedDetail);
             if (!changed && sLastPersistAt > 0
                     && now - sLastPersistAt < PERSIST_INTERVAL_MS) {
@@ -137,7 +148,8 @@ final class AicrStateReceiver extends BroadcastReceiver {
             SharedPreferences.Editor editor = preferences.edit()
                     .putInt(KEY_STATUS, sStatus)
                     .putLong(KEY_STARTED_AT, sStartedAt)
-                    .putBoolean(KEY_BIG_BOUND, sBigBound)
+                    .putInt(KEY_BOOST_STATE, sBoostState)
+                    .putBoolean(KEY_BOOST_FAILED, sBoostFailed)
                     .putLong(KEY_SAVED_AT, sUpdatedAt);
             // 明细与进度保留最后一轮有效值；空串/-1 不覆盖磁盘上已有的值。
             if (detail.length() > 0) {
@@ -152,7 +164,8 @@ final class AicrStateReceiver extends BroadcastReceiver {
             sPersistedProgress = sProgress;
             sPersistedDetail = detail;
             sPersistedStartedAt = sStartedAt;
-            sPersistedBigBound = sBigBound;
+            sPersistedBoostState = sBoostState;
+            sPersistedBoostFailed = sBoostFailed;
         } catch (Throwable t) {
                         Logs.status("AicrStateReceiver:158", "" + "state persist failed: " + t);
         }
@@ -160,7 +173,7 @@ final class AicrStateReceiver extends BroadcastReceiver {
 
     /**
      * 恢复落盘状态：明细与进度不受 20 秒新鲜度限制，进程重启后仍可显示最后一轮结果；
-     * status / started_at / big_bound 只在 20 秒内有效，避免误显示「分析中」。
+     * status / started_at / boost_state / boost_failed 只在 20 秒内有效，避免误显示「分析中」。
      * 已有实时值时不覆盖。
      */
     private static void restore(Context context) {
@@ -188,7 +201,13 @@ final class AicrStateReceiver extends BroadcastReceiver {
             }
             sStatus = preferences.getInt(KEY_STATUS, 0);
             sStartedAt = preferences.getLong(KEY_STARTED_AT, 0L);
-            sBigBound = sStatus > 0 && preferences.getBoolean(KEY_BIG_BOUND, false);
+            sBoostState = sStatus > 0
+                    ? normalizeBoostState(preferences.getInt(
+                            KEY_BOOST_STATE, AicrProtocol.BOOST_STATE_NONE))
+                    : AicrProtocol.BOOST_STATE_NONE;
+            sBoostFailed = sStatus > 0
+                    && sBoostState == AicrProtocol.BOOST_STATE_NONE
+                    && preferences.getBoolean(KEY_BOOST_FAILED, false);
             sUpdatedAt = savedAt;
         } catch (Throwable t) {
                         Logs.status("AicrStateReceiver:195", "" + "state restore failed: " + t);
@@ -229,9 +248,30 @@ final class AicrStateReceiver extends BroadcastReceiver {
         return isFresh() ? sStartedAt : 0L;
     }
 
-    /** 分析线程当前是否已绑大核；未运行或状态过期返回 false。 */
-    static boolean bigBound() {
-        return isFresh() && sStatus > 0 && sBigBound;
+    /** 加速状态：0=0-3，1=等待结果，2=已绑 4-6；未运行或状态过期返回 0。 */
+    static int boostState() {
+        return isFresh() && sStatus > 0 ? sBoostState : AicrProtocol.BOOST_STATE_NONE;
+    }
+
+    /** 最近一次加速是否失败；未运行、状态过期或已加速时返回 false。 */
+    static boolean boostFailed() {
+        return isFresh() && sStatus > 0
+                && sBoostState == AicrProtocol.BOOST_STATE_NONE && sBoostFailed;
+    }
+
+    /** 优先读 boost_state；旧版广播只有 big_bound 时按已加速处理。 */
+    private static int readBoostState(Intent intent) {
+        if (intent.hasExtra(AicrProtocol.EXTRA_BOOST_STATE)) {
+            return normalizeBoostState(intent.getIntExtra(
+                    AicrProtocol.EXTRA_BOOST_STATE, AicrProtocol.BOOST_STATE_NONE));
+        }
+        return intent.getIntExtra(AicrProtocol.EXTRA_BIG_BOUND, 0) == 1
+                ? AicrProtocol.BOOST_STATE_BOOSTED : AicrProtocol.BOOST_STATE_NONE;
+    }
+
+    private static int normalizeBoostState(int state) {
+        return Math.max(AicrProtocol.BOOST_STATE_NONE,
+                Math.min(state, AicrProtocol.BOOST_STATE_MAX));
     }
 
     private static boolean isFresh() {
