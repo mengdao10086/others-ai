@@ -3,6 +3,7 @@ package com.mengdao.lsposedtoolkit.hook.systemserver;
 import com.mengdao.lsposedtoolkit.Logs;
 import android.content.ContentResolver;
 import android.content.Context;
+import android.database.ContentObserver;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.SystemClock;
@@ -17,6 +18,7 @@ import de.robv.android.xposed.XposedHelpers;
  *
  * 优先读 SmartPowerPolicyManager 的内存集合；system_server 非开机重建时该集合为空，
  * 因此未命中再查 powerkeeper provider，结果按 packageName+userId 缓存 30 秒。
+ * userTable 变更由 ContentObserver 监听，触发后清空缓存，让新设置下一轮生效。
  */
 public final class PowerPolicyReader {
 
@@ -31,11 +33,13 @@ public final class PowerPolicyReader {
     private static volatile boolean sPowerPolicyManagerResolved;
     private static volatile Context sContext;
     private static volatile boolean sContextResolved;
+    private static volatile boolean sObserverRegistered;
 
     private PowerPolicyReader() {
     }
 
     public static boolean isNoRestrictApp(String packageName, int userId) {
+        registerObserver();
         String key = packageName + "@" + userId;
         long now = SystemClock.elapsedRealtime();
         CachedPolicy cached = sCache.get(key);
@@ -58,6 +62,39 @@ public final class PowerPolicyReader {
         }
         sCache.put(key, new CachedPolicy(noRestrict, now));
         return noRestrict;
+    }
+
+    /** 清空进程内缓存；userTable 变更时调用，让下一轮查询重新读 provider。 */
+    public static void invalidateAll() {
+        sCache.clear();
+    }
+
+    /** 注册 userTable 变更监听；失败只记一次日志，不影响 kill 流程。 */
+    private static void registerObserver() {
+        if (sObserverRegistered) {
+            return;
+        }
+        synchronized (PowerPolicyReader.class) {
+            if (sObserverRegistered) {
+                return;
+            }
+            try {
+                Context context = systemContext();
+                if (context == null) {
+                    return; // 系统 context 未就绪，下次查询再试
+                }
+                context.getContentResolver().registerContentObserver(
+                        USER_TABLE, true, new ContentObserver(null) {
+                            @Override
+                            public void onChange(boolean selfChange) {
+                                invalidateAll();
+                            }
+                        });
+                sObserverRegistered = true;
+            } catch (Throwable t) {
+                logOnce(t);
+            }
+        }
     }
 
     private static boolean readFromMemory(String packageName) {
@@ -136,12 +173,13 @@ public final class PowerPolicyReader {
                             Object context = XposedHelpers.callMethod(thread, "getSystemContext");
                             if (context instanceof Context) {
                                 sContext = (Context) context;
+                                sContextResolved = true;
                             }
                         }
                     } catch (Throwable t) {
                         logOnce(t);
+                        sContextResolved = true;
                     }
-                    sContextResolved = true;
                 }
             }
         }
