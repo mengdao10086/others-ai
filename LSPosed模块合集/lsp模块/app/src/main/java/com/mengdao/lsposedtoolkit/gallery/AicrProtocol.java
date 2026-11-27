@@ -28,9 +28,9 @@ public final class AicrProtocol {
     /** 运行中切换加速：未加速时先停止再重新开始分析并绑 4-6，已加速时回 0-3。 */
     public static final String ACTION_BIND_BIG =
             "com.mengdao.lsposedtoolkit.action.AICR_BIND_BIG";
-    /** 隐藏手势：从 4-6 激活 4-7（仅设置在 4-6 时接受）。 */
-    public static final String ACTION_BIND_MAX =
-            "com.mengdao.lsposedtoolkit.action.AICR_BIND_MAX";
+    /** 从停止态启动并直接请求绑 4-6（启动后 1 秒窗口内再次点击「加速」时使用）。 */
+    public static final String ACTION_START_BOOST =
+            "com.mengdao.lsposedtoolkit.action.AICR_START_BOOST";
 
     /** aicr → 相册的状态回报（运行状态 + 进度），相册侧动态注册接收器。 */
     public static final String ACTION_STATE = "com.mengdao.lsposedtoolkit.action.AICR_STATE";
@@ -50,8 +50,6 @@ public final class AicrProtocol {
     public static final int BOOST_STATE_NONE = 0;
     public static final int BOOST_STATE_PENDING = 1;
     public static final int BOOST_STATE_BOOSTED = 2;
-    public static final int BOOST_STATE_MAX_PENDING = 3;
-    public static final int BOOST_STATE_MAX = 4;
 
     /** 与 aicr RunningStatus.RUNNING_LEVEL_OVERLOAD 一致：设备重载，暂停建库。 */
     public static final int RUNNING_LEVEL_OVERLOAD = 5;

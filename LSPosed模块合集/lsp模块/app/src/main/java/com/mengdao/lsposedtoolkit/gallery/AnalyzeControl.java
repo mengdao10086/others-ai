@@ -129,14 +129,19 @@ final class AnalyzeControl {
         AicrTrigger.sendStart(context);
     }
 
-    /** 隐藏手势：仅从 4-6 激活 4-7；非 4-6 态忽略。 */
-    static void activateMax() {
+    /**
+     * 从停止态启动并直接请求绑 4-6；已在运行时退化为普通加速切换。
+     * 绑核结果由 aicr 侧的 PENDING 等待决定（线程出现 + 读回 0x70）。
+     */
+    static void startBoost() {
         Context context = appContext();
         AicrStateReceiver.ensureRegistered(context);
-        if (AicrStateReceiver.boostState() != AicrProtocol.BOOST_STATE_BOOSTED) {
+        if (isRunning()) {
+            AicrTrigger.sendBindBig(context);
             return;
         }
-        AicrTrigger.sendBindMax(context);
+        startExecDirectly();
+        AicrTrigger.sendStartBoost(context);
     }
 
     /** 加速状态：0=0-3，1=等待结果，2=已绑 4-6；未运行或状态过期返回 0。 */

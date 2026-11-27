@@ -74,9 +74,9 @@ final class AiCrSearchDataBaseServiceHook {
                                         Logs.status("AiCrSearchDataBaseServiceHook:75", "" + "aicr service dispatch failed: " + t);
                 }
             });
-            long delay = AicrProtocol.ACTION_START.equals(action)
-                    ? START_KEEP_ALIVE_MS
-                    : STOP_SETTLE_MS;
+            boolean startLike = AicrProtocol.ACTION_START.equals(action)
+                    || AicrProtocol.ACTION_START_BOOST.equals(action);
+            long delay = startLike ? START_KEEP_ALIVE_MS : STOP_SETTLE_MS;
             scheduleStopCheck(service, delay);
         } catch (Throwable t) {
                         Logs.status("AiCrSearchDataBaseServiceHook:83", "" + "aicr service hook failed: " + t);

@@ -271,7 +271,7 @@ final class AicrStateReceiver extends BroadcastReceiver {
 
     private static int normalizeBoostState(int state) {
         return Math.max(AicrProtocol.BOOST_STATE_NONE,
-                Math.min(state, AicrProtocol.BOOST_STATE_MAX));
+                Math.min(state, AicrProtocol.BOOST_STATE_BOOSTED));
     }
 
     private static boolean isFresh() {

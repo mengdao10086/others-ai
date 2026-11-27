@@ -54,16 +54,12 @@ final class AicrTriggerDispatcher {
                 || AicrProtocol.ACTION_STOP.equals(action)
                 || AicrProtocol.ACTION_QUERY.equals(action)
                 || AicrProtocol.ACTION_BIND_BIG.equals(action)
-                || AicrProtocol.ACTION_BIND_MAX.equals(action);
+                || AicrProtocol.ACTION_START_BOOST.equals(action);
     }
 
     static void dispatch(Context fallback, String action, String source) {
         if (AicrProtocol.ACTION_BIND_BIG.equals(action)) {
             toggleBoost(fallback, source);
-            return;
-        }
-        if (AicrProtocol.ACTION_BIND_MAX.equals(action)) {
-            activateMax(source);
             return;
         }
         if (AicrProtocol.ACTION_QUERY.equals(action)) {
@@ -74,7 +70,9 @@ final class AicrTriggerDispatcher {
             AicrStateReporter.reportNow();
             return;
         }
-        boolean start = AicrProtocol.ACTION_START.equals(action);
+        boolean start = AicrProtocol.ACTION_START.equals(action)
+                || AicrProtocol.ACTION_START_BOOST.equals(action);
+        boolean startBoost = AicrProtocol.ACTION_START_BOOST.equals(action);
         try {
             Context context = appContext(fallback);
             if (context == null) {
@@ -94,6 +92,10 @@ final class AicrTriggerDispatcher {
                     ? AicrProtocol.METHOD_START_UNLIMITED
                     : AicrProtocol.METHOD_STOP;
             callProvider(context, method);
+            if (startBoost) {
+                // 从停止态启动：立即进入 PENDING，等新线程出现并读回 0x70
+                AicrCpuAffinity.beginStartBoost();
+            }
             if (start && AicrStateReporter.isRunningNow()) {
                 // 用户点启动时分析本来就在跑，不会再走 IDLE→运行，直接补一次锁。
                 RecentsLock.onManualRunStarted(context);
@@ -311,23 +313,6 @@ final class AicrTriggerDispatcher {
             sRestartHandler = null;
         }
         return sRestartHandler;
-    }
-
-    /** 隐藏手势：从 4-6 激活 4-7；失败由 AicrCpuAffinity 静默回 4-6。 */
-    private static void activateMax(String source) {
-        try {
-            if (!AicrStateReporter.isRunningNow()) {
-                                Logs.status("aicr.dispatch:降级", "" + "max activate ignored, analysis not running ("
-                        + source + ")");
-                return;
-            }
-            AicrCpuAffinity.activateMax();
-                        Logs.status("aicr.dispatch:生效", "" + "aicr max activate requested ("
-                    + source + ")");
-        } catch (Throwable t) {
-                        Logs.status("AicrTriggerDispatcher:activateMax", "" + "max activate failed ("
-                    + source + "): " + t);
-        }
     }
 
     /** 只读检查，不得把 false 伪造成 true；类或调用缺失一律按未授权处理。 */

@@ -17,8 +17,7 @@ import de.robv.android.xposed.XposedHelpers;
  *
  * 只作用于 aicr 自己命名的 AISearchWork* 线程（comm 截断到 15 字符，按前缀匹配）。
  * 手动启动与自动分析默认都绑小核 0-3；设置页「加速」会先停止当前分析、
- * 重新开始，再把新线程升到 4-6；再点「降级」回到 0-3。4-6 的「降级」上另有隐藏三连点，可升到 4-7；
- * 4-7 失败静默回 4-6，不退出加速。
+ * 重新开始，再把新线程升到 4-6；再点「降级」回到 0-3。
  * 绑核结果以读回的真实亲和性为准，失败或超时上报失败。
  * 确认成功后每 3 秒重绑一次：aicr 自己会调 shieldCPU(tid, 4) 把该线程绑回低核。
  * 停止后绑回 0-3。原生库加载失败只记日志，不影响分析。
@@ -42,7 +41,6 @@ final class AicrCpuAffinity {
 
     static final int MASK_SMALL = 0x0F; // cpu 0-3
     static final int MASK_BIG = 0x70;   // cpu 4-6
-    static final int MASK_MAX = 0xF0;   // cpu 4-7，隐藏档
 
     private static volatile String sModulePath;
     private static boolean sLoadTried;
@@ -66,10 +64,9 @@ final class AicrCpuAffinity {
         sModulePath = modulePath;
     }
 
-    /** 是否已确认绑到大核（4-6 或隐藏的 4-7）。 */
+    /** 是否已确认绑到大核 4-6。 */
     static boolean isBoosted() {
-        return sBoostState == AicrProtocol.BOOST_STATE_BOOSTED
-                || sBoostState == AicrProtocol.BOOST_STATE_MAX;
+        return sBoostState == AicrProtocol.BOOST_STATE_BOOSTED;
     }
 
     /** 0=0-3，1=等待绑核结果，2=已绑 4-6。 */
@@ -84,12 +81,10 @@ final class AicrCpuAffinity {
 
     /** 已加速时回到 0-3；进入加速要先停后起，由 beginRestartBoost 驱动。 */
     static synchronized void toggleBoost() {
-        if (sBoostState == AicrProtocol.BOOST_STATE_PENDING
-                || sBoostState == AicrProtocol.BOOST_STATE_MAX_PENDING) {
+        if (sBoostState == AicrProtocol.BOOST_STATE_PENDING) {
             return;
         }
-        if (sBoostState == AicrProtocol.BOOST_STATE_BOOSTED
-                || sBoostState == AicrProtocol.BOOST_STATE_MAX) {
+        if (sBoostState == AicrProtocol.BOOST_STATE_BOOSTED) {
             unboost();
         }
     }
@@ -111,6 +106,25 @@ final class AicrCpuAffinity {
         notifyReporter();
         startRebind();
         schedulePendingTimeout(RESTART_TIMEOUT_MS);
+        return true;
+    }
+
+    /**
+     * 从停止态直接启动并进入加速：不经过停止→重启，立即进入 PENDING，
+     * 等新线程出现、读回 0x70 后转 BOOSTED；超时按失败回 0-3。
+     */
+    static synchronized boolean beginStartBoost() {
+        if (sBoostState != AicrProtocol.BOOST_STATE_NONE) {
+            return false;
+        }
+        sBoosted = true;
+        sBoostState = AicrProtocol.BOOST_STATE_PENDING;
+        sBoostFailed = false;
+        sRestarting = false;
+        sLastTid = -2;
+        notifyReporter();
+        startRebind();
+        schedulePendingTimeout(BOOST_PENDING_TIMEOUT_MS);
         return true;
     }
 
@@ -143,18 +157,6 @@ final class AicrCpuAffinity {
         return sRestarting;
     }
 
-    /** 隐藏手势：仅从 4-6 升到 4-7；失败静默回 4-6，不置失败标记。 */
-    static synchronized void activateMax() {
-        if (sBoostState != AicrProtocol.BOOST_STATE_BOOSTED) {
-            return;
-        }
-        sBoostState = AicrProtocol.BOOST_STATE_MAX_PENDING;
-        sLastTid = -2;
-        notifyReporter();
-        startRebind();
-        schedulePendingTimeout();
-    }
-
     private static void startRebind() {
         Handler handler = handler();
         if (handler != null) {
@@ -163,10 +165,6 @@ final class AicrCpuAffinity {
         } else {
             monitorAndRebind();
         }
-    }
-
-    private static void schedulePendingTimeout() {
-        schedulePendingTimeout(BOOST_PENDING_TIMEOUT_MS);
     }
 
     private static void schedulePendingTimeout(long delayMs) {
@@ -211,8 +209,6 @@ final class AicrCpuAffinity {
     private static synchronized void onBindSuccess() {
         if (sBoostState == AicrProtocol.BOOST_STATE_PENDING) {
             sBoostState = AicrProtocol.BOOST_STATE_BOOSTED;
-        } else if (sBoostState == AicrProtocol.BOOST_STATE_MAX_PENDING) {
-            sBoostState = AicrProtocol.BOOST_STATE_MAX;
         } else {
             return;
         }
@@ -238,21 +234,6 @@ final class AicrCpuAffinity {
         notifyReporter();
     }
 
-    /** 4-7 失败：静默回 4-6，不置失败标记、不报红。 */
-    private static synchronized void failMax() {
-        if (sBoostState != AicrProtocol.BOOST_STATE_MAX_PENDING) {
-            return;
-        }
-        sBoostState = AicrProtocol.BOOST_STATE_BOOSTED;
-        sBoostFailed = false;
-        Handler handler = sHandler;
-        if (handler != null) {
-            handler.removeCallbacks(PENDING_TIMEOUT);
-        }
-        postBind(MASK_BIG);
-        notifyReporter();
-    }
-
     private static final Runnable PENDING_TIMEOUT = new Runnable() {
         @Override
         public void run() {
@@ -262,8 +243,6 @@ final class AicrCpuAffinity {
                     logOnce("boost pending timeout");
                 }
                 failBoost();
-            } else if (sBoostState == AicrProtocol.BOOST_STATE_MAX_PENDING) {
-                failMax();
             }
         }
     };
@@ -292,8 +271,7 @@ final class AicrCpuAffinity {
             monitorAndRebind();
             Handler handler = sHandler;
             if (handler != null && sBoosted) {
-                boolean pending = sBoostState == AicrProtocol.BOOST_STATE_PENDING
-                        || sBoostState == AicrProtocol.BOOST_STATE_MAX_PENDING;
+                boolean pending = sBoostState == AicrProtocol.BOOST_STATE_PENDING;
                 handler.postDelayed(this, pending ? PENDING_RETRY_MS : REBIND_INTERVAL_MS);
             }
         }
@@ -301,10 +279,6 @@ final class AicrCpuAffinity {
 
     /** 当前档位对应的 CPU 掩码。 */
     private static int targetMask() {
-        if (sBoostState == AicrProtocol.BOOST_STATE_MAX_PENDING
-                || sBoostState == AicrProtocol.BOOST_STATE_MAX) {
-            return MASK_MAX;
-        }
         if (sBoostState == AicrProtocol.BOOST_STATE_PENDING
                 || sBoostState == AicrProtocol.BOOST_STATE_BOOSTED) {
             return MASK_BIG;
@@ -387,8 +361,6 @@ final class AicrCpuAffinity {
         }
         if (sBoostState == AicrProtocol.BOOST_STATE_PENDING) {
             failBoost();
-        } else if (sBoostState == AicrProtocol.BOOST_STATE_MAX_PENDING) {
-            failMax();
         }
     }
 

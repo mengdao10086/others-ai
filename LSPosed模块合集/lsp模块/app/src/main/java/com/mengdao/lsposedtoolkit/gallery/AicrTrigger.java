@@ -39,9 +39,9 @@ final class AicrTrigger {
         send(context, AicrProtocol.ACTION_BIND_BIG);
     }
 
-    /** 隐藏手势：从 4-6 激活 4-7。 */
-    static void sendBindMax(Context context) {
-        send(context, AicrProtocol.ACTION_BIND_MAX);
+    /** 从停止态启动并直接请求绑 4-6。 */
+    static void sendStartBoost(Context context) {
+        send(context, AicrProtocol.ACTION_START_BOOST);
     }
 
     /** 只读查询，3 秒内最多一次；aicr 收到后立即回报当前状态。 */
