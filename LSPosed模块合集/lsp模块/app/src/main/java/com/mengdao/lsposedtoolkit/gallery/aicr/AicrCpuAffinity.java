@@ -111,7 +111,7 @@ final class AicrCpuAffinity {
 
     /**
      * 从停止态直接启动并进入加速：不经过停止→重启，立即进入 PENDING，
-     * 等新线程出现、读回 0x70 后转 BOOSTED；超时按失败回 0-3。
+     * 等新线程出现、读回与 4-6 有交集后转 BOOSTED；超时按失败回 0-3。
      */
     static synchronized boolean beginStartBoost() {
         if (sBoostState != AicrProtocol.BOOST_STATE_NONE) {
@@ -277,6 +277,15 @@ final class AicrCpuAffinity {
         }
     };
 
+    /**
+     * 读回掩码与 4-6（{@link #MASK_BIG}）有交集即视为已绑大核。
+     * 相册前台时 cpuset 会把 0x70 与 camera-daemon 的 cpus=0-4 相交成 0x10（只剩 CPU 4），
+     * 仍算加速成功；只有与 4-6 完全无交集（如仍是 0x0F）才判失败。
+     */
+    private static boolean hitsBoostMask(int readback) {
+        return readback >= 0 && (readback & MASK_BIG) != 0;
+    }
+
     /** 当前档位对应的 CPU 掩码。 */
     private static int targetMask() {
         if (sBoostState == AicrProtocol.BOOST_STATE_PENDING
@@ -335,7 +344,7 @@ final class AicrCpuAffinity {
         int tid = state[0];
         int mask = state[1];
         sLastTid = tid;
-        if (mask == target) {
+        if (hitsBoostMask(mask)) {
             onBindSuccess();
             return;
         }
@@ -349,7 +358,7 @@ final class AicrCpuAffinity {
         if (nativeThreadState(TARGET_THREAD, state) == 0) {
             after = state[1];
         }
-        if (after == target) {
+        if (hitsBoostMask(after)) {
             onBindSuccess();
             return;
         }
