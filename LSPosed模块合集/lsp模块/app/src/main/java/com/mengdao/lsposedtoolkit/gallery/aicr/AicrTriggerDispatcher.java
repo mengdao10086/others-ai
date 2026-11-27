@@ -41,6 +41,9 @@ final class AicrTriggerDispatcher {
     private static ClassLoader sClassLoader;
     private static HandlerThread sRestartThread;
     private static Handler sRestartHandler;
+    /** 本轮原地重启是否已发出 STOP / START；用于中止时判断是否该补偿启动，避免重复启动。 */
+    private static volatile boolean sRestartStopIssued;
+    private static volatile boolean sRestartStartIssued;
 
     private AicrTriggerDispatcher() {
     }
@@ -120,7 +123,7 @@ final class AicrTriggerDispatcher {
         }
     }
 
-    /** 运行中切换加速：未加速时先停止再重新开始分析，再把新线程绑到 4-6。 */
+    /** 运行中切换加速：首次未加速时先停止再重新开始并绑 4-6；失败重试则原地重绑；已加速时回 0-3。 */
     private static void toggleBoost(Context fallback, String source) {
         try {
             if (!AicrStateReporter.isRunningNow()) {
@@ -133,6 +136,9 @@ final class AicrTriggerDispatcher {
                 AicrCpuAffinity.toggleBoost();
             } else if (AicrCpuAffinity.boostState() != AicrProtocol.BOOST_STATE_NONE) {
                 return;
+            } else if (AicrCpuAffinity.boostFailed()) {
+                // 失败重试：分析仍在跑、线程已是重启后的新线程，原地重绑即可，不再停止→重启
+                AicrCpuAffinity.beginStartBoost();
             } else {
                 restartAndBoost(fallback);
             }
@@ -150,6 +156,8 @@ final class AicrTriggerDispatcher {
         if (!AicrCpuAffinity.beginRestartBoost()) {
             return;
         }
+        sRestartStopIssued = false;
+        sRestartStartIssued = false;
         Context context = appContext(fallback);
         Handler handler = restartHandler();
         if (context == null || handler == null) {
@@ -171,6 +179,7 @@ final class AicrTriggerDispatcher {
             return;
         }
         try {
+            sRestartStopIssued = true;
             callProvider(context, AicrProtocol.METHOD_STOP);
         } catch (Throwable t) {
             abortRestart(context);
@@ -227,6 +236,7 @@ final class AicrTriggerDispatcher {
             return;
         }
         try {
+            sRestartStartIssued = true;
             callProvider(context, AicrProtocol.METHOD_START_UNLIMITED);
         } catch (Throwable t) {
             retryOrAbort(context, handler, attempts);
@@ -267,13 +277,28 @@ final class AicrTriggerDispatcher {
         abortRestart(context);
     }
 
-    /** 重启中断或失败：退出 PENDING；分析已停时顺带释放本轮的最近任务锁。 */
+    /**
+     * 重启中断或失败：退出 PENDING；分析已停时顺带释放本轮的最近任务锁。
+     * 若本轮确实发出过 STOP 却从未发出 START（如 poll 超时、STOP 异常），且 CTA 允许，
+     * 则补发一次启动，避免把正在跑的分析留在停止态；已发过 START 的路径不再补发，避免重复启动。
+     */
     private static void abortRestart(Context context) {
         boolean idle = !AicrStateReporter.isRunningNow();
+        boolean compensate = idle && sRestartStopIssued && !sRestartStartIssued
+                && context != null && checkCta();
         AicrCpuAffinity.failRestart();
+        if (compensate) {
+            try {
+                callProvider(context, AicrProtocol.METHOD_START_UNLIMITED);
+            } catch (Throwable ignored) {
+                // 补偿为 best-effort，失败不阻断收尾
+            }
+        }
         if (idle && context != null) {
             RecentsLock.onRunStopped(context);
         }
+        sRestartStopIssued = false;
+        sRestartStartIssued = false;
     }
 
     /** 旧分析协程是否还在跑；读不到按已退出处理，避免阻塞重启。 */

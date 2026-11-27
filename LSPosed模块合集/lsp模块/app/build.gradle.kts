@@ -10,8 +10,8 @@ android {
         applicationId = "com.mengdao.lsposedtoolkit"
         minSdk = 29          // Android 10 — 两个旧模块的最低版本
         targetSdk = 34
-        versionCode = 23600
-        versionName = "2.3.6"
+        versionCode = 23700
+        versionName = "2.3.7"
     }
 
     signingConfigs {
