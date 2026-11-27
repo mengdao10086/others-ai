@@ -48,6 +48,12 @@ public final class AicrHooks {
 
         AicrCpuAffinity.init(modulePath);
 
+        try {
+            AicrCpuShieldHook.install(classLoader);
+        } catch (Throwable t) {
+                        Logs.status("AicrHooks:51", "" + "AicrCpuShieldHook failed: " + t);
+        }
+
         // 待处理查询改写：摘掉恒为 -1 的 pet/iaa/crop 条件，缩小每轮候选集。
         try {
             PendingQueryTrimHook.install(classLoader);

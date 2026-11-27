@@ -25,7 +25,7 @@ public final class AicrProtocol {
     public static final String ACTION_STOP = "com.mengdao.lsposedtoolkit.action.AICR_STOP";
     /** 相册主动问一次当前状态，让设置页首次渲染就有值。 */
     public static final String ACTION_QUERY = "com.mengdao.lsposedtoolkit.action.AICR_QUERY";
-    /** 运行中切换加速：未加速时先停止再重新开始分析并绑 4-6，已加速时回 0-3。 */
+    /** 切换加速：未加速时直接原地绑 4-6（未运行则先启动），已加速时回 0-3。 */
     public static final String ACTION_BIND_BIG =
             "com.mengdao.lsposedtoolkit.action.AICR_BIND_BIG";
     /** 从停止态启动并直接请求绑 4-6（启动后 1 秒窗口内再次点击「加速」时使用）。 */

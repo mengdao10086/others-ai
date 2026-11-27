@@ -42,8 +42,6 @@ final class AicrStateReporter {
     /** 进度重算周期：每次都要查 Room，放宽到 60 秒（小于接收端 20 秒新鲜期的两倍）。 */
     private static final long PROGRESS_READ_INTERVAL_MS = 60000L;
     private static final int STATUS_IDLE = 0;
-    /** 加速的停止→重启之间按运行上报，避免按钮闪回「启动」。 */
-    private static final int STATUS_RESTART_HOLD = 1;
     /** aicr 侧落盘的最后有效进度与明细，相册主进程缺席时由查询回放补回。 */
     private static final String SNAPSHOT_PREFS = "mengdao_aicr_progress_cache";
     private static final String SNAPSHOT_KEY_PROGRESS = "progress";
@@ -124,8 +122,8 @@ final class AicrStateReporter {
             }
             Handler handler = handler();
             if (normalized == STATUS_IDLE) {
-                if (AicrCpuAffinity.isRestartingBoost()) {
-                    // 加速的原地重启：停止只是中间态，保留 PENDING，不上报空闲
+                if (AicrCpuAffinity.isWaitingForThread()) {
+                    // 启动后等待分析线程出现：保留 PENDING，不上报空闲
                     return;
                 }
                 stopLoop();
@@ -145,8 +143,8 @@ final class AicrStateReporter {
             if (previous == STATUS_IDLE) {
                 // 空闲 → 运行：手动与自动都从 0-3 开始，加速由设置页逐档触发
                 boolean recentsManual = RecentsLock.consumeManualRequested();
-                if (AicrCpuAffinity.isRestartingBoost()) {
-                    // 重启加速：沿用上一轮的 PENDING 与最近任务锁，不绑回 0-3
+                if (AicrCpuAffinity.isWaitingForThread()) {
+                    // 加速等待中：沿用 PENDING 与最近任务锁，不绑回 0-3
                 } else {
                     AicrCpuAffinity.bindSmall();
                     if (recentsManual) {
@@ -423,11 +421,7 @@ final class AicrStateReporter {
             }
             Intent intent = new Intent(AicrProtocol.ACTION_STATE);
             intent.setPackage(AicrProtocol.GALLERY_PACKAGE);
-            int outStatus = status;
-            if (status == STATUS_IDLE && AicrCpuAffinity.isRestartingBoost()) {
-                outStatus = STATUS_RESTART_HOLD;
-            }
-            intent.putExtra(AicrProtocol.EXTRA_STATUS, outStatus);
+            intent.putExtra(AicrProtocol.EXTRA_STATUS, status);
             intent.putExtra(AicrProtocol.EXTRA_PROGRESS, progress);
             if (detail != null && detail.length() > 0) {
                 intent.putExtra(AicrProtocol.EXTRA_DETAIL, detail);
